@@ -1,0 +1,1568 @@
+2:import tkinter as tk
+3:from tkinter import ttk, messagebox
+4:import sqlite3
+5:import calendar
+6:import hashlib
+7:import ctypes
+8:import ctypes.wintypes
+9:import secrets
+10:import os
+11:import math
+12:import shutil
+13:import tempfile
+14:from pathlib import Path
+15:from datetime import date, datetime
+18:    from PIL import Image, ImageTk
+19:except ImportError:
+30:        ("cbData", ctypes.wintypes.DWORD),
+35:def protect_password(password):
+36:    data = password.encode("utf-8")
+56:        raise ctypes.WinError()
+67:def unprotect_password(encrypted):
+87:        raise ctypes.WinError()
+98:import psycopg
+103:        port=5432,
+106:        password=os.environ["DIS_DB_PASSWORD"]
+112:        c.executescript("""
+116:            password_hash TEXT NOT NULL
+123:            category TEXT NOT NULL,
+126:            reorder_level INTEGER NOT NULL DEFAULT 0,
+134:        CREATE TABLE IF NOT EXISTS orders(
+139:            qty_ordered INTEGER NOT NULL,
+141:            order_date TEXT,
+148:            order_id INTEGER NOT NULL,
+181:        CREATE TABLE IF NOT EXISTS customer_orders(
+186:            order_date TEXT NOT NULL, status TEXT DEFAULT 'Pending'
+209:# Safely add supplier details to existing purchase orders.
+210:        order_columns = [
+211:            row[1] for row in
+212:            c.execute("PRAGMA table_info(orders)").fetchall()
+215:        for column in ("supplier_code", "supplier_address", "supplier_phone"):
+216:            if column not in order_columns:
+217:                c.execute(f"ALTER TABLE orders ADD COLUMN {column} TEXT DEFAULT ''")
+218:        # New purchase orders stay hidden from Receiving until explicitly confirmed.
+219:        if "confirmed" not in order_columns:
+220:            c.execute("ALTER TABLE orders ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0")
+221:            # Treat orders saved by older versions as already approved, preserving their receiving workflow.
+222:            c.execute("UPDATE orders SET confirmed=1")
+223:        if "sent" not in order_columns:
+224:            c.execute("ALTER TABLE orders ADD COLUMN sent INTEGER NOT NULL DEFAULT 0")
+225:            # Existing confirmed orders were already available for receiving in older versions.
+226:            c.execute("UPDATE orders SET sent=1 WHERE confirmed=1")
+228:        # Account roles: preserve the existing first account as Administrator.
+229:        user_columns = [row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()]
+232:            first_user = c.execute("SELECT username FROM users ORDER BY rowid LIMIT 1").fetchone()
+234:                c.execute("UPDATE users SET role='Administrator' WHERE username=?", (first_user[0],))
+237:        # actions are separate opt-in permissions and default to denied for Users.
+239:            "inventory", "orders", "receiving", "sales", "customer_orders",
+240:            "customers", "suppliers", "history", "reports", "settings"
+242:        sensitive_permission_keys = ("edit_inventory", "delete_inventory", "delete_posted_sales")
+249:        for (account_name,) in c.execute("SELECT username FROM users").fetchall():
+250:            for permission_key in permission_keys:
+252:                    "INSERT OR IGNORE INTO user_permissions(username, permission_key, allowed) VALUES(?,?,1)",
+255:            for permission_key in sensitive_permission_keys:
+257:                    "INSERT OR IGNORE INTO user_permissions(username, permission_key, allowed) VALUES(?,?,0)",
+261:        # Preserve the first administrator as the protected owner account.
+264:            first_admin = c.execute("SELECT username FROM users WHERE role='Administrator' ORDER BY rowid LIMIT 1").fetchone()
+266:                c.execute("INSERT OR REPLACE INTO app_settings(setting_key, setting_value) VALUES('protected_admin_username', ?)", (first_admin[0],))
+268:        # Demo accounts are not created automatically; administrators add real test users when needed.
+270:        # Soft-delete inventory so historical sales, receipts and stock movements remain intact.
+271:        part_columns = [row[1] for row in c.execute("PRAGMA table_info(parts)").fetchall()]
+276:        part_columns = [row[1] for row in c.execute("PRAGMA table_info(parts)").fetchall()]
+286:        if "unit_cost" not in order_columns:
+287:            c.execute("ALTER TABLE orders ADD COLUMN unit_cost REAL NOT NULL DEFAULT 0")
+289:        sales_columns = [row[1] for row in c.execute("PRAGMA table_info(sales)").fetchall()]
+299:        receipt_columns = [row[1] for row in c.execute("PRAGMA table_info(receipts)").fetchall()]
+311:        for key, value in defaults.items():
+313:                "INSERT OR IGNORE INTO app_settings(setting_key, setting_value) VALUES(?, ?)",
+318:def make_hash(password, salt):
+320:        "sha256", password.encode(),
+328:        self.root.title("DIS - Detailed Information System")
+339:        """Size and center a window so it always stays inside the current monitor."""
+344:            # Reserve room for the Windows title bar, taskbar, and display scaling.
+357:        except tk.TclError:
+370:                "INSERT INTO app_settings(setting_key, setting_value) VALUES(?, ?) "
+375:    def get_inventory_categories(self):
+376:        raw = self.get_setting("inventory_categories", "Automotive parts\nMaintenance parts\nEquipment parts")
+377:        values = [line.strip() for line in raw.splitlines() if line.strip()]
+378:        return values or ["Uncategorized"]
+380:    def markup_for_part(self, markup_mode, item_markup):
+381:        if str(markup_mode or "global").lower() == "individual" and item_markup is not None:
+383:        return float(self.get_setting("global_markup_percent", "0") or 0)
+389:                "FROM parts WHERE code=? COLLATE NOCASE",
+395:        if str(pricing_mode or "markup").lower() == "manual":
+397:            selling_price = float(manual_price or 0)
+399:            markup = self.markup_for_part(mode, item_markup)
+400:            selling_price = round(float(cost or 0) * (1 + markup / 100.0), 2)
+401:        return float(cost or 0), markup, round(selling_price, 2)
+406:            entry.configure(state="normal")
+407:        except tk.TclError:
+411:            entry.insert(0, str(value))
+414:        except tk.TclError:
+425:        if not widget or not widget.winfo_exists():
+430:            values = [str(v) for v in widget.cget("values")]
+438:            if popup is None or not popup.winfo_exists():
+444:                except tk.TclError:
+446:                listbox = tk.Listbox(popup, activestyle="none", exportselection=False)
+459:                        widget.icursor("end")
+461:                    except tk.TclError:
+475:            for value in values:
+476:                lb.insert("end", value)
+488:        except tk.TclError:
+496:            entry.configure(state="normal")
+497:        except tk.TclError:
+501:            entry.insert(0, str(value))
+503:    def _sale_item_for_widget(self, widget):
+504:        for item in getattr(self, "sale_items", []):
+511:        item = self._sale_item_for_widget(widget)
+524:                "SELECT code,name FROM parts WHERE code LIKE ? OR name LIKE ? ORDER BY code LIMIT 30",
+528:            widget.configure(values=[f"{name} | {code}" for code, name in rows])
+530:            widget.configure(values=[f"{code} | {name}" for code, name in rows])
+536:        item = self._sale_item_for_widget(widget)
+551:                        "SELECT code,name FROM parts WHERE name=? COLLATE NOCASE OR code=? COLLATE NOCASE LIMIT 1",
+556:                        "SELECT code,name FROM parts WHERE code=? COLLATE NOCASE OR name=? COLLATE NOCASE LIMIT 1",
+570:    def fill_customer_order_price(self, event=None):
+581:        if not image_path.exists() or Image is None:
+598:        for w in self.root.winfo_children():
+601:        self.root.title("DIS - Detailed Information System")
+609:        except tk.TclError:
+611:        login_style.configure("TButton", background="#dfe3e6", foreground="#343a40",
+612:                              bordercolor="#cbd0d4", padding=(10, 7), font=("Arial", 9, "bold"))
+614:                        foreground=[("disabled", "#92999f")])
+615:        login_style.configure("TCheckbutton", background="white", foreground="#596168",
+618:                        foreground=[("active", "#343a40")])
+619:        login_style.configure("TEntry", fieldbackground="white", foreground="#343a40",
+620:                              bordercolor="#cbd0d4", padding=6)
+625:        shell.grid_columnconfigure(0, weight=11, uniform="login")
+626:        shell.grid_columnconfigure(1, weight=9, uniform="login")
+656:        tk.Label(left_content, text="Manage  •  Organize  •  Grow", bg="#343a40", fg="#f1f3f4",
+658:        tk.Label(left_content, text="A flexible information system for every business.",
+678:        tk.Label(card, text="Password", bg="white", fg="#263b2c",
+680:        password = ttk.Entry(card, font=("Arial", 12), show="*")
+681:        password.grid(row=4, column=0, sticky="ew", ipady=8, pady=(5, 10))
+685:        show_password_var = tk.BooleanVar(value=False)
+686:        def toggle_login_password_visibility():
+687:            password.configure(show="" if show_password_var.get() else "*")
+688:        ttk.Checkbutton(options, text="Show Password", variable=show_password_var,
+689:                        command=toggle_login_password_visibility).pack(side="right")
+697:                saved_username, encrypted_password = saved.split(b"\n", 1)
+698:                saved_password = unprotect_password(encrypted_password)
+699:                username.insert(0, saved_username.decode("utf-8"))
+700:                password.insert(0, saved_password)
+705:                except OSError:
+710:            p = password.get()
+712:            if not u or not p:
+715:                    "Enter your username and password."
+721:                    "SELECT salt, password_hash, COALESCE(role,'User') FROM users WHERE username=?",
+730:                        encrypted = protect_password(p)
+737:                    messagebox.showerror(
+738:                        "Remember Me Error",
+744:                self.current_role = row[2] or "User"
+748:                messagebox.showerror(
+750:                    "Incorrect username or password."
+770:            ttk.Label(box, text="New Username").pack(anchor="w")
+774:            ttk.Label(box, text="New Password").pack(anchor="w")
+775:            new_password = ttk.Entry(box, width=32, show="*")
+776:            new_password.pack(pady=5)
+778:            ttk.Label(box, text="Confirm Password").pack(anchor="w")
+779:            confirm_password = ttk.Entry(box, width=32, show="*")
+780:            confirm_password.pack(pady=5)
+784:                p = new_password.get()
+785:                confirm = confirm_password.get()
+787:                if not u or not p or not confirm:
+805:                        "Weak Password",
+806:                        "Password must have at least 10 characters.",
+812:                    messagebox.showerror(
+813:                        "Password Mismatch",
+814:                        "The passwords do not match.",
+820:                password_hash = make_hash(p, salt)
+825:                        assigned_role = "Administrator" if existing_accounts == 0 else "User"
+827:                            "INSERT INTO users (username, salt, password_hash, role) VALUES (?, ?, ?, ?)",
+828:                            (u, salt, password_hash, assigned_role)
+830:                        for permission_key, _label in self.PERMISSION_LABELS:
+831:                            default_allowed = 0 if permission_key in ("edit_inventory", "delete_inventory", "delete_posted_sales") else 1
+833:                                "INSERT INTO user_permissions(username, permission_key, allowed) VALUES(?,?,?)",
+836:                        if assigned_role == "Administrator":
+837:                            c.execute("INSERT OR REPLACE INTO app_settings(setting_key, setting_value) VALUES('protected_admin_username', ?)", (u,))
+841:                        ("Your Administrator account was created successfully. You can now log in." if assigned_role == "Administrator" else "Your account was created successfully. You can now log in."),
+847:                    username.insert(0, u)
+848:                    password.delete(0, "end")
+849:                    password.focus()
+851:                except sqlite3.IntegrityError:
+852:                    messagebox.showerror(
+868:                                 activeforeground="white", relief="flat", bd=0,
+869:                                 font=("Arial", 15, "bold"), cursor="hand2", pady=12)
+883:        tk.Label(card, text="Your Trusted Information Management Solution",
+887:        password.bind("<Return>", lambda e: do_login())
+891:        ("inventory", "Parts Inventory"),
+892:        ("orders", "Parts Ordered / Purchase Orders"),
+895:        ("customer_orders", "Customer Orders"),
+898:        ("history", "Stock History"),
+899:        ("reports", "Reports / Backup"),
+901:        ("edit_inventory", "Edit Existing Inventory Items"),
+902:        ("delete_inventory", "Archive / Delete Inventory Items"),
+912:        return {row[0] for row in rows}
+915:        return self.current_role == "Administrator" or permission_key in getattr(self, "user_permissions", set())
+917:    def _can_perform(self, permission_key):
+919:        return self.current_role == "Administrator" or permission_key in getattr(self, "user_permissions", set())
+923:        for widget in self.root.winfo_children():
+926:        self.root.title("DIS - Detailed Information System")
+931:        colors = {
+941:        except tk.TclError:
+943:        style.configure("TFrame", background=colors["panel"])
+944:        style.configure("TLabel", background=colors["panel"], foreground=colors["text"])
+945:        style.configure("TNotebook", background=colors["page"], borderwidth=0)
+946:        style.configure("TNotebook.Tab", background="#d9dde0", foreground=colors["text"], padding=(10, 6))
+947:        style.map("TNotebook.Tab", background=[("selected", colors["white"])], foreground=[("selected", colors["text"])])
+949:        style.configure("Treeview", rowheight=25, background="#ffffff", fieldbackground="#ffffff", foreground="#252a2e")
+950:        style.configure("Treeview.Heading", background="#dfe3e6", foreground="#252a2e", font=("Arial", 9, "bold"))
+954:                          highlightthickness=1, highlightbackground=colors["line"])
+957:        mark = tk.Frame(header, bg=colors["accent_dark"], width=48, height=48)
+960:        tk.Label(mark, text="DIS", bg=colors["accent_dark"], fg="white",
+964:        tk.Label(title_area, text="DETAILED INFORMATION SYSTEM", bg="#f4f5f6",
+965:                 fg=colors["text"], font=("Arial", 13, "bold")).pack(anchor="w")
+966:        tk.Label(title_area, text="Business workspace", bg="#f4f5f6",
+967:                 fg=colors["muted"], font=("Arial", 9)).pack(anchor="w", pady=(2, 0))
+969:                 bg="#f4f5f6", fg=colors["muted"], font=("Arial", 9, "bold")).pack(side="right", padx=20)
+971:        body = tk.Frame(self.root, bg=colors["page"])
+975:        # on shorter screens or with Windows display scaling.
+976:        sidebar = tk.Frame(body, bg=colors["sidebar"], width=232)
+979:        tk.Label(sidebar, text="MAIN MENU", bg=colors["sidebar"], fg="#c4cbd0",
+980:                 font=("Arial", 9, "bold")).pack(anchor="w", padx=16, pady=(15, 8))
+982:        nav_area = tk.Frame(sidebar, bg=colors["sidebar"])
+984:        nav_canvas = tk.Canvas(nav_area, bg=colors["sidebar"], highlightthickness=0, bd=0)
+985:        nav_scroll = ttk.Scrollbar(nav_area, orient="vertical", command=nav_canvas.yview)
+989:        nav_inner = tk.Frame(nav_canvas, bg=colors["sidebar"])
+990:        nav_window = nav_canvas.create_window((0, 0), window=nav_inner, anchor="nw")
+1001:        self.inventory = ttk.Frame(tabs, padding=12)
+1002:        self.orders = ttk.Frame(tabs, padding=12)
+1005:        self.customer_orders = ttk.Frame(tabs, padding=12)
+1008:        self.history = ttk.Frame(tabs, padding=12)
+1009:        self.reports = ttk.Frame(tabs, padding=12)
+1015:            ("Parts Inventory", self.inventory, "inventory"),
+1016:            ("Purchase Orders", self.orders, "orders"),
+1019:            ("Customer Orders", self.customer_orders, "customer_orders"),
+1022:            ("Stock History", self.history, "history"),
+1023:            ("Reports / Backup", self.reports, "reports"),
+1026:        if self.current_role == "Administrator":
+1027:            page_options.append(("Administrator Control", self.control, "admin_control"))
+1028:        for label, page, permission in page_options:
+1029:            if self._can_access(permission) or (permission == "admin_control" and self.current_role == "Administrator"):
+1033:        nav_items.extend((f"▣   {label}", page, permission) for label, page, permission in page_options)
+1034:        for label, page, permission in nav_items:
+1035:            if permission and not (self._can_access(permission) or (permission == "admin_control" and self.current_role == "Administrator")):
+1037:            tk.Button(nav_inner, text=label, anchor="w", padx=13, pady=8,
+1038:                      bg=colors["sidebar"], fg="#f1f3f4", activebackground=colors["sidebar_hover"],
+1039:                      activeforeground="white", relief="flat", bd=0, cursor="hand2",
+1043:        if self.current_role == "Administrator":
+1044:            tk.Button(nav_inner, text="⚙   ADMIN CONTROL", anchor="w", padx=13, pady=8,
+1047:        tk.Button(sidebar, text="↪   LOG OUT", anchor="w", padx=13, pady=9,
+1049:                  font=("Arial", 9, "bold"), cursor="hand2", command=self.login).pack(side="bottom", fill="x", padx=8, pady=10)
+1052:        self.build_inventory()
+1053:        self.build_orders()
+1056:        self.build_customer_orders()
+1059:        self.build_history()
+1060:        self.build_reports()
+1062:        if self.current_role == "Administrator":
+1066:        ttk.Label(self.home, text="Dashboard Overview", font=("Arial", 18, "bold")).pack(anchor="w", pady=(2, 3))
+1067:        ttk.Label(self.home, text="Manage your information, operations and business activity in one place.",
+1068:                  font=("Arial", 10)).pack(anchor="w", pady=(0, 12))
+1075:            ("📦  PARTS INVENTORY", "View, add and update stock", self.inventory, "#667b70"),
+1076:            ("🛒  PURCHASE ORDERS", "Create and track supplier P.O.s", self.orders, "#667786"),
+1077:            ("🚚  PARTS RECEIVING", "Receive ordered stock", self.receiving, "#687e80"),
+1078:            ("🧾  ITEM RELEASE / SALES", "Release items and record sales", self.sales, "#8a8069"),
+1079:            ("👥  CUSTOMER ORDERS", "Manage customer requests", self.customer_orders, "#777481"),
+1080:            ("👤  CUSTOMERS", "Manage customer records", self.customers, "#697f87"),
+1081:            ("🏭  SUPPLIERS", "Manage supplier records", self.suppliers, "#707b85"),
+1082:            ("📊  STOCK HISTORY", "Review inventory movements", self.history, "#667887"),
+1083:            ("📈  REPORTS / BACKUP", "Reports and database backup", self.reports, "#64747f"),
+1086:        if self.current_role == "Administrator":
+1089:            self.inventory: "inventory", self.orders: "orders", self.receiving: "receiving",
+1090:            self.sales: "sales", self.customer_orders: "customer_orders", self.customers: "customers",
+1091:            self.suppliers: "suppliers", self.history: "history", self.reports: "reports",
+1094:        tile_options = [item for item in tile_options if self._can_access(permission_by_frame[item[2]])]
+1097:        for index, (title, subtitle, target, color) in enumerate(tile_options):
+1099:            tile = tk.Frame(tile_grid, bg=color, padx=10, pady=9, highlightthickness=1,
+1100:                            highlightbackground="#d5d9dc", cursor="hand2")
+1102:            tile_grid.grid_columnconfigure(col, weight=1, uniform="dis_tiles")
+1103:            tile_grid.grid_rowconfigure(row, weight=1, uniform="dis_rows")
+1104:            tk.Label(tile, text=title, bg=color, fg="white", font=("Arial", 10, "bold"),
+1106:            tk.Label(tile, text=subtitle, bg=color, fg="#f3f4f5", font=("Arial", 8),
+1109:            for child in tile.winfo_children():
+1113:        for w in self.home_box.winfo_children():
+1121:            open_orders = c.execute(
+1122:                "SELECT COUNT(*) FROM orders WHERE qty_received < qty_ordered"
+1126:                "SELECT COUNT(*) FROM parts WHERE stock <= reorder_level"
+1131:                (date.today().isoformat(),)
+1134:        for label, value in [
+1136:            ("Open Orders", open_orders),
+1153:    def build_inventory(self):
+1154:        ttk.Label(self.inventory, text="Parts Inventory", font=("Arial", 17, "bold")).pack(anchor="w")
+1155:        actions = ttk.Frame(self.inventory)
+1157:        ttk.Button(actions, text="Add Part Number", command=lambda: self.open_part_editor()).pack(side="left", padx=4)
+1163:        ttk.Button(actions, text="Edit Selected Part", command=self.open_selected_part_editor).pack(side="left", padx=5)
+1166:            self.inventory, ("id", "code", "name", "qty", "unit", "cost", "sales_price"),
+1170:        self.part_tree.column("qty", width=85, anchor="center")
+1171:        self.part_tree.column("unit", width=90, anchor="center")
+1172:        self.part_tree.column("cost", width=135, anchor="e")
+1173:        self.part_tree.column("sales_price", width=125, anchor="e")
+1174:        self.part_tree.bind("<Double-1>", self.open_selected_part_editor)
+1177:    def open_part_editor(self, part_id=None):
+1178:        if part_id is not None and not self._can_perform("edit_inventory"):
+1179:            messagebox.showerror("Access Denied", "Your account is not authorized to edit existing inventory items.")
+1181:        if getattr(self, "part_editor_window", None) is not None and self.part_editor_window.winfo_exists():
+1182:            self.part_editor_window.lift()
+1185:        self.part_editor_window = win
+1189:        form = ttk.LabelFrame(win, text="Part Information", padding=12)
+1190:        form.pack(fill="both", expand=True, padx=12, pady=12)
+1192:                  ("Quantity in Stock", "stock"), ("Reorder Level", "reorder")]
+1194:        for i, (label, key) in enumerate(fields):
+1196:            ttk.Label(form, text=label).grid(row=r*2, column=col, sticky="w", padx=6, pady=(4, 0))
+1197:            entry = ttk.Entry(form, width=32)
+1200:        ttk.Label(form, text="Category").grid(row=6, column=0, sticky="w", padx=6)
+1201:        self.category = ttk.Combobox(form, values=self.get_inventory_categories(), state="readonly", width=29)
+1202:        self.category.grid(row=7, column=0, sticky="ew", padx=6, pady=4)
+1203:        if self.get_inventory_categories(): self.category.current(0)
+1204:        ttk.Label(form, text="Markup Type").grid(row=6, column=1, sticky="w", padx=6)
+1205:        self.part_markup_mode = ttk.Combobox(form, values=["Use Global Markup", "Individual Markup", "Manual"], state="readonly", width=29)
+1208:        ttk.Label(form, text="Individual Markup (%)").grid(row=8, column=0, sticky="w", padx=6)
+1209:        self.part_markup_percent = ttk.Entry(form, width=32)
+1211:        ttk.Label(form, text="Manual Selling Price (PHP)").grid(row=8, column=1, sticky="w", padx=6)
+1212:        self.part_manual_price = ttk.Entry(form, width=32)
+1214:        ttk.Label(form, text="Manual Price uses the exact selling price entered and does not calculate a markup percentage. Unit cost is entered during Parts Received.", foreground="#3B6D91", wraplength=800).grid(row=10, column=0, columnspan=2, sticky="w", padx=6, pady=6)
+1218:                row = c.execute("SELECT code,name,unit,stock,reorder_level,category,markup_mode,markup_percent,pricing_mode,selling_price FROM parts WHERE id=?", (part_id,)).fetchone()
+1220:                win.destroy(); messagebox.showerror("Part Not Found", "This part no longer exists."); return
+1221:            for key, value in zip(("code","name","unit","stock","reorder"), row[:5]):
+1222:                self.part_entries[key].insert(0, str(value if value is not None else ""))
+1223:            self.category.set(row[5] or "")
+1228:            if row[7] is not None: self.part_markup_percent.insert(0, str(row[7]))
+1229:            if row[9] is not None: self.part_manual_price.insert(0, str(row[9]))
+1230:        buttons = ttk.Frame(form)
+1237:        form.columnconfigure(0, weight=1); form.columnconfigure(1, weight=1)
+1239:    def open_selected_part_editor(self, event=None):
+1243:        if values: self.open_part_editor(int(values[0]))
+1245:    def clear_part_form(self):
+1247:        for entry in self.part_entries.values():
+1249:        self.category.current(0)
+1261:                raise ValueError("Enter an individual markup percentage for this item.")
+1263:            if not math.isfinite(percent) or percent < 0:
+1264:                raise ValueError("Markup percentage must be a valid non-negative number.")
+1270:                raise ValueError("Enter the manual selling price for this item.")
+1272:            if not math.isfinite(manual_price) or manual_price < 0:
+1273:                raise ValueError("Manual selling price must be a valid non-negative number.")
+1279:        v = {key: entry.get().strip() for key, entry in self.part_entries.items()}
+1281:            if not v["code"] or not v["name"] or not v["unit"]:
+1282:                raise ValueError("Part code, part name, and unit are required.")
+1283:            stock = int(v["stock"] or 0)
+1284:            reorder = int(v["reorder"] or 0)
+1285:            if min(stock, reorder) < 0:
+1286:                raise ValueError("Numbers cannot be negative.")
+1290:                    INSERT INTO parts
+1291:                    (code,name,category,unit,stock,reorder_level,cost,markup_mode,markup_percent,pricing_mode,selling_price)
+1293:                """, (v["code"], v["name"], self.category.get(), v["unit"], stock,
+1294:                      reorder, markup_mode, markup_percent, pricing_mode, manual_price))
+1295:            self.refresh_parts(); self.refresh_home(); self.refresh_report_summary()
+1296:            if getattr(self, "part_editor_window", None) is not None and self.part_editor_window.winfo_exists(): self.part_editor_window.destroy()
+1297:            messagebox.showinfo("Saved", "Part added successfully. Record its unit cost under Parts Received.")
+1298:        except sqlite3.IntegrityError:
+1299:            messagebox.showerror("Duplicate", "That part code already exists.")
+1300:        except (ValueError, TypeError) as e:
+1301:            messagebox.showerror("Invalid input", str(e))
+1306:            messagebox.showwarning("Select Part", "Please select a part from the inventory list.")
+1312:            "stock": values[5], "reorder": values[6]
+1314:        for key, value in fields.items():
+1316:            self.part_entries[key].insert(0, str(value))
+1317:        self.category.set(values[3])
+1323:        if not self._can_perform("edit_inventory"):
+1324:            messagebox.showerror("Access Denied", "Your account is not authorized to edit existing inventory items.")
+1327:            messagebox.showwarning("No Part Selected", "Load a part from the inventory list first.")
+1329:        v = {key: entry.get().strip() for key, entry in self.part_entries.items()}
+1331:            if not v["code"] or not v["name"] or not v["unit"]:
+1332:                raise ValueError("Part code, part name, and unit are required.")
+1333:            stock = int(v["stock"] or 0)
+1334:            reorder = int(v["reorder"] or 0)
+1335:            if min(stock, reorder) < 0:
+1336:                raise ValueError("Numbers cannot be negative.")
+1341:                    SET code=?, name=?, category=?, unit=?, stock=?, reorder_level=?,
+1344:                """, (v["code"], v["name"], self.category.get(), v["unit"], stock,
+1345:                      reorder, markup_mode, markup_percent, pricing_mode, manual_price, self.editing_part_id))
+1346:            self.refresh_parts(); self.refresh_home(); self.refresh_report_summary()
+1347:            if getattr(self, "part_editor_window", None) is not None and self.part_editor_window.winfo_exists(): self.part_editor_window.destroy()
+1348:            messagebox.showinfo("Updated", "Part information updated successfully.")
+1349:        except sqlite3.IntegrityError:
+1350:            messagebox.showerror("Duplicate Code", "That part code is already being used.")
+1351:        except (ValueError, TypeError) as e:
+1352:            messagebox.showerror("Invalid Input", str(e))
+1363:                    AND (code LIKE ? COLLATE NOCASE OR name LIKE ? COLLATE NOCASE)
+1364:                    ORDER BY name
+1367:                rows = c.execute(query + " ORDER BY name").fetchall()
+1368:        for part_id, code, name, qty, unit, purchase_cost in rows:
+1371:            self.part_tree.insert("", "end", values=(part_id, code, name, qty, unit, f"{purchase_cost:,.2f}", f"{sales_price:,.2f}"))
+1374:        if not self._can_perform("delete_inventory"):
+1375:            messagebox.showerror("Access Denied", "Your account is not authorized to archive inventory items.")
+1383:        if not messagebox.askyesno("Confirm Inventory Removal", f"Remove {part_code} - {part_name} from active inventory?\n\nThis will archive the item, not erase it. Existing sales, receipts and stock history will be preserved."):
+1388:            self.clear_part_form()
+1389:            self.refresh_parts(); self.refresh_home(); self.refresh_report_summary()
+1390:            messagebox.showinfo("Inventory Archived", "The item is now hidden from active inventory. Historical records remain available.")
+1391:        except sqlite3.Error as err:
+1392:            messagebox.showerror("Remove Failed", str(err))
+1394:    def part_order_search(self, event=None):
+1395:        widget = self.order_fields.get("Part ID")
+1407:                       OR code LIKE ? COLLATE NOCASE
+1408:                       OR name LIKE ? COLLATE NOCASE
+1409:                    ORDER BY name
+1420:                    ORDER BY name
+1427:                for row in rows
+1433:        widget = self.order_fields.get("Supplier")
+1442:                    "SELECT supplier_name FROM suppliers ORDER BY supplier_name"
+1448:                    "WHERE supplier_name LIKE ? ORDER BY supplier_name LIMIT 30",
+1452:        widget.configure(values=[row[0] for row in rows])
+1454:    def fill_order_supplier(self, event=None):
+1455:        name = self.order_fields["Supplier"].get().strip()
+1461:                WHERE supplier_name=? COLLATE NOCASE
+1464:        for key, value in zip(("code", "address", "phone"), row or ("", "", "")):
+1465:            entry = self.order_supplier_details[key]
+1466:            entry.configure(state="normal")
+1468:            entry.insert(0, value or "")
+1470:    def build_orders(self):
+1471:        ttk.Label(self.orders, text="Parts Ordered", font=("Arial", 17, "bold")).pack(anchor="w")
+1472:        ttk.Label(self.orders, text="This screen shows each P.O. and its current status. Open a P.O. to view its items.").pack(anchor="w", pady=5)
+1473:        actions = ttk.Frame(self.orders); actions.pack(fill="x", pady=6)
+1480:        self.po_status_filter.bind("<<ComboboxSelected>>", lambda e: self.refresh_orders())
+1481:        ttk.Button(actions, text="Apply Filter", command=self.refresh_orders).pack(side="left", padx=3)
+1482:        self.order_tree = self.make_tree(self.orders,
+1483:            ("po", "supplier", "items", "ordered", "received", "balance", "orderdate", "expected", "status"),
+1484:            ("P.O. Number", "Supplier", "Item Lines", "Total Ordered", "Total Received", "Total Balance", "Order Date", "Expected Date", "Status"))
+1485:        self.order_tree.bind("<Double-1>", lambda e: self.view_selected_po())
+1486:        self.order_item_tree = None
+1488:        self.order_fields = {}
+1489:        self.order_supplier_details = {}
+1490:        self.refresh_orders()
+1498:        win.title("Create / Edit Purchase Order")
+1500:        ttk.Label(win, text="Purchase Order", font=("Arial", 16, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
+1501:        form = ttk.LabelFrame(win, text="P.O. Information and Item Entry", padding=10)
+1502:        form.pack(fill="x", padx=10, pady=8)
+1503:        self.order_fields = {}
+1504:        self.editing_order_id = None
+1505:        fields = ["PO Number", "Part ID", "Supplier", "Quantity Ordered", "Unit Cost (PHP, VAT Inclusive)", "Order Date (YYYY-MM-DD)", "Expected Date (YYYY-MM-DD)"]
+1506:        for i, label in enumerate(fields):
+1508:            ttk.Label(form, text="Part ID / Item Name" if label == "Part ID" else label).grid(row=r*2, column=col, sticky="w", padx=5)
+1511:                    supplier_rows = c.execute("SELECT supplier_name FROM suppliers ORDER BY supplier_name").fetchall()
+1512:                e = ttk.Combobox(form, width=27, values=[x[0] for x in supplier_rows])
+1514:                e.bind("<<ComboboxSelected>>", self.fill_order_supplier)
+1515:                e.bind("<FocusOut>", self.fill_order_supplier)
+1517:                e = ttk.Combobox(form, width=29)
+1518:                e.bind("<KeyRelease>", self.part_order_search)
+1520:                e = ttk.Entry(form, width=28)
+1522:            self.order_fields[label] = e
+1524:                e.insert(0, po)
+1527:                e.insert(0, "0")
+1528:            if label == "Order Date (YYYY-MM-DD)":
+1529:                e.insert(0, date.today().isoformat())
+1532:                e.insert(0,date(year,month,min(d.day,calendar.monthrange(year,month)[1])).isoformat())
+1535:                saved = c.execute("SELECT supplier,order_date,expected_date FROM orders WHERE po=? ORDER BY id LIMIT 1", (po,)).fetchone()
+1537:                self.order_fields["Supplier"].set(saved[0] or "")
+1538:                for key, value in (("Order Date (YYYY-MM-DD)", saved[1]), ("Expected Date (YYYY-MM-DD)", saved[2])):
+1539:                    self.order_fields[key].delete(0, "end")
+1540:                    self.order_fields[key].insert(0, value or "")
+1541:        actions=ttk.Frame(form)
+1543:        ttk.Button(actions,text="Add Item",command=self.add_order).pack(side="left",padx=4)
+1544:        ttk.Button(actions,text="Edit Order",command=self.load_order_for_edit).pack(side="left",padx=4)
+1545:        ttk.Button(actions,text="Remove Item",command=self.delete_order_item).pack(side="left",padx=4)
+1546:        details=ttk.LabelFrame(win,text="Selected Supplier Information",padding=8)
+1548:        self.order_supplier_details={}
+1549:        for i,(label,key) in enumerate([("Supplier Code","code"),("Supplier Address","address"),("Supplier Phone Number","phone")]):
+1553:            self.order_supplier_details[key]=ent
+1555:            self.fill_order_supplier()
+1556:        ttk.Label(win,text="Use Add Item to add a new line. Select a line and choose Edit Order to load it, then Add Item to save the changes.").pack(anchor="w",padx=12,pady=4)
+1557:        # Reserve a fixed footer BEFORE packing the expanding item table. If the
+1559:        # Create / Send / Cancel below the visible screen on smaller monitors.
+1562:        self.po_create_button=ttk.Button(bottom,text="Create",command=self.confirm_purchase_order)
+1564:        self.po_send_button=ttk.Button(bottom,text="Send",command=self.send_current_purchase_order, state="disabled")
+1568:                state=c.execute("SELECT MIN(confirmed),MAX(sent) FROM orders WHERE po=?",(po,)).fetchone()
+1571:                if not state[1]: self.po_send_button.configure(state="normal")
+1576:        self.order_item_tree=self.make_tree(win,("id","part_code","part","qty","received","balance","cost","supplier","status"),("Order ID","Part Code","Part Name","Ordered","Received","Balance","Unit Cost","Supplier","Status"))
+1580:        sel=self.order_tree.selection()
+1582:        po=self.order_tree.item(sel[0],"values")[0]
+1584:            rows=c.execute("SELECT o.id,p.code,p.name,o.qty_ordered,o.qty_received,o.qty_ordered-o.qty_received,COALESCE(o.unit_cost,0),o.supplier,CASE WHEN o.sent=1 THEN 'Sent' WHEN o.confirmed=1 THEN 'Confirmed - Not Sent' ELSE 'Unconfirmed Draft' END FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.po=? ORDER BY o.id",(po,)).fetchall()
+1585:            state=c.execute("SELECT MIN(confirmed),MAX(sent) FROM orders WHERE po=?",(po,)).fetchone()
+1587:        ttk.Label(win,text=f"Purchase Order: {po}",font=("Arial",15,"bold")).pack(anchor="w",padx=10,pady=8)
+1588:        tree=self.make_tree(win,("id","code","name","ordered","received","balance","cost","supplier","status"),("Order ID","Part Code","Part Name","Ordered","Received","Balance","Unit Cost","Supplier","Status"))
+1589:        for row in rows: tree.insert("","end",values=row)
+1596:            ttk.Button(actions,text="Send P.O.",command=lambda:self.send_purchase_order(po)).pack(side="left",padx=4)
+1598:            ttk.Label(actions,text="This P.O. is an unfinished draft. Open it to continue ordering.").pack(side="left",padx=5)
+1600:            ttk.Button(actions,text="Delete Draft P.O.",command=lambda:(win.destroy(),self.delete_draft_purchase_order(po))).pack(side="left",padx=4)
+1601:        ttk.Button(actions,text="Print P.O.",command=lambda:self.print_purchase_order(po)).pack(side="left",padx=4)
+1604:        po = self.order_fields.get("PO Number").get().strip() if self.order_fields else ""
+1606:            count = c.execute("SELECT COUNT(*) FROM orders WHERE po=?", (po,)).fetchone()[0] if po else 0
+1608:            messagebox.showwarning("Empty P.O.", "Add at least one item before saving this P.O.")
+1613:        self.order_item_tree = None
+1614:        self.editing_order_id = None
+1615:        self.refresh_orders()
+1617:        po = self.order_fields.get("PO Number").get().strip() if self.order_fields else ""
+1619:            state = c.execute("SELECT MIN(confirmed), MAX(sent), COUNT(*) FROM orders WHERE po=?", (po,)).fetchone() if po else (None, None, 0)
+1621:        if count and (state[0] or state[1]):
+1623:                "Close Purchase Order",
+1629:                "Cancel Purchase Order",
+1630:                "Do you want to save this P.O. as a draft before closing?\n\n"
+1639:                c.execute("DELETE FROM orders WHERE po=? AND confirmed=0 AND sent=0", (po,))
+1643:        self.order_item_tree = None
+1646:        self.editing_order_id = None
+1647:        self.refresh_orders()
+1649:    def delete_draft_purchase_order(self, po):
+1651:            state = c.execute("SELECT MIN(confirmed),MAX(sent),SUM(qty_received),COUNT(*) FROM orders WHERE po=?", (po,)).fetchone()
+1652:            if not state or not state[3]:
+1653:                messagebox.showerror("P.O. Not Found", "This P.O. no longer exists."); return
+1654:            if state[0] or state[1] or (state[2] or 0):
+1655:                messagebox.showerror("Cannot Delete", "Only an unconfirmed P.O. with no received items can be deleted."); return
+1656:            if not messagebox.askyesno("Delete Draft P.O.", f"Delete unconfirmed P.O. {po} and all its items?\n\nThe P.O. number will become available for reuse."):
+1658:            c.execute("DELETE FROM orders WHERE po=? AND confirmed=0 AND sent=0", (po,))
+1660:            current = self.order_fields.get("PO Number").get().strip() if self.order_fields else ""
+1662:                self.po_window.destroy(); self.po_window = None; self.order_item_tree = None
+1663:        self.refresh_orders(); self.refresh_receipts()
+1668:    def send_purchase_order(self, po):
+1671:                row=c.execute("SELECT MIN(confirmed),MAX(sent),COUNT(*) FROM orders WHERE po=?",(po,)).fetchone()
+1672:                if not row or row[2]==0: raise ValueError("This P.O. has no items.")
+1673:                if not row[0]: raise ValueError("Confirm the P.O. before sending it.")
+1674:                if row[1]: raise ValueError("This P.O. has already been sent.")
+1675:                if not messagebox.askyesno("Send Purchase Order",f"Send P.O. {po}?\n\nAfter sending, it cannot be edited and will become available in Receiving."): return False
+1676:                c.execute("UPDATE orders SET sent=1 WHERE po=?",(po,))
+1677:            self.refresh_orders(); self.refresh_receipts()
+1680:        except (ValueError,sqlite3.Error) as e: messagebox.showerror("Send P.O.",str(e)); return False
+1682:    def print_purchase_order(self, po):
+1684:            rows=c.execute("SELECT o.po,COALESCE(o.supplier,''),COALESCE(o.supplier_code,''),COALESCE(o.supplier_address,''),COALESCE(o.supplier_phone,''),COALESCE(o.order_date,''),COALESCE(o.expected_date,''),p.code,p.name,o.qty_ordered,COALESCE(o.unit_cost,0) FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.po=? ORDER BY o.id",(po,)).fetchall()
+1685:        if not rows: messagebox.showerror("P.O. Not Found",f"No items found for P.O. {po}."); return
+1687:        header=[("P.O. Number",first[0]),("Supplier",first[1]),("Supplier Code",first[2]),("Supplier Address",first[3]),("Supplier Phone",first[4]),("Order Date",first[5]),("Expected Date",first[6])]
+1688:        items=[(r[7],r[8],r[9],f"₱{float(r[10] or 0):,.2f}") for r in rows]
+1689:        self._open_printable_html(f"Purchase Order {po}",header,items, ("Part Code","Part Name","Quantity Ordered","Unit Cost (PHP, VAT Inclusive)"))
+1692:        if self.order_item_tree is None or not self.order_item_tree.winfo_exists(): return
+1693:        self.clear_tree(self.order_item_tree)
+1694:        po=self.order_fields.get("PO Number").get().strip() if self.order_fields else ""
+1697:            rows=c.execute("SELECT o.id,p.code,p.name,o.qty_ordered,o.qty_received,o.qty_ordered-o.qty_received,COALESCE(o.unit_cost,0),o.supplier,CASE WHEN o.confirmed=0 THEN 'Unconfirmed' WHEN o.qty_received=0 THEN 'Confirmed / Pending' WHEN o.qty_received<o.qty_ordered THEN 'Partial' ELSE 'Complete' END FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.po=? ORDER BY o.id",(po,)).fetchall()
+1698:        for row in rows: self.order_item_tree.insert("","end",values=row)
+1700:    def _order_form_values(self):
+1701:        f={k:e.get().strip() for k,e in self.order_fields.items()}
+1702:        if not f["PO Number"] or not f["Part ID"]:
+1703:            raise ValueError("P.O. number and Part ID are required.")
+1706:            qty=int(f["Quantity Ordered"])
+1707:            unit_cost=float(f.get("Unit Cost (PHP, VAT Inclusive)","0") or 0)
+1708:        except ValueError:
+1709:            raise ValueError("Select a part from the search list and enter a valid quantity and unit cost.")
+1710:        if qty<=0 or unit_cost<0 or not math.isfinite(unit_cost):
+1711:            raise ValueError("Quantity must be greater than zero and unit cost must be valid and non-negative.")
+1712:        for key in ("Order Date (YYYY-MM-DD)","Expected Date (YYYY-MM-DD)"):
+1716:                raise ValueError("Part not found.")
+1717:            supplier=c.execute("SELECT supplier_code,address,phone_number FROM suppliers WHERE supplier_name=? COLLATE NOCASE",(f["Supplier"],)).fetchone()
+1719:            raise ValueError("Select a registered supplier.")
+1721:    def add_order(self):
+1723:            f,pid,qty,unit_cost,supplier=self._order_form_values()
+1725:                existing=c.execute("SELECT confirmed,sent,supplier,order_date,expected_date FROM orders WHERE po=? LIMIT 1",(f["PO Number"],)).fetchone()
+1727:                    if existing[1]: raise ValueError("This P.O. has already been sent and can no longer be edited.")
+1728:                    if (existing[2] or "").casefold()!=f["Supplier"].casefold(): raise ValueError("All items in one P.O. must use the same supplier.")
+1729:                    if (existing[3] or "")!=(f["Order Date (YYYY-MM-DD)"] or date.today().isoformat()) or (existing[4] or "")!=f["Expected Date (YYYY-MM-DD)"]:
+1730:                        raise ValueError("All items in one P.O. must use the same order and expected dates.")
+1731:                if self.editing_order_id is not None:
+1732:                    old=c.execute("SELECT po,qty_received,sent FROM orders WHERE id=?",(self.editing_order_id,)).fetchone()
+1733:                    if not old: raise ValueError("Selected P.O. line no longer exists.")
+1734:                    if old[2]: raise ValueError("Sent P.O.s cannot be edited.")
+1735:                    if old[0]!=f["PO Number"]: raise ValueError("Changing the P.O. number is not allowed.")
+1736:                    if qty<int(old[1]): raise ValueError("Ordered quantity cannot be lower than quantity already received.")
+1737:                    c.execute("UPDATE orders SET part_id=?,supplier=?,supplier_code=?,supplier_address=?,supplier_phone=?,qty_ordered=?,unit_cost=?,order_date=?,expected_date=? WHERE id=?",
+1738:                        (pid,f["Supplier"],supplier[0],supplier[1],supplier[2],qty,unit_cost,f["Order Date (YYYY-MM-DD)"] or date.today().isoformat(),f["Expected Date (YYYY-MM-DD)"],self.editing_order_id))
+1740:                    self.editing_order_id=None
+1743:                    c.execute("INSERT INTO orders (po,part_id,supplier,supplier_code,supplier_address,supplier_phone,qty_ordered,unit_cost,order_date,expected_date,confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+1744:                        (f["PO Number"],pid,f["Supplier"],supplier[0],supplier[1],supplier[2],qty,unit_cost,f["Order Date (YYYY-MM-DD)"] or date.today().isoformat(),f["Expected Date (YYYY-MM-DD)"],confirmed_value))
+1746:            self.refresh_orders(); self.refresh_home(); self._po_window_refresh()
+1747:            for key in ("Part ID","Quantity Ordered"):
+1748:                self.order_fields[key].delete(0,"end")
+1749:            self.order_fields["Unit Cost (PHP, VAT Inclusive)"].delete(0,"end")
+1750:            self.order_fields["Unit Cost (PHP, VAT Inclusive)"].insert(0,"0")
+1752:        except (ValueError,TypeError,sqlite3.Error) as e:
+1753:            messagebox.showerror("P.O. Item",str(e))
+1754:    def _selected_order_id(self):
+1755:        tree = self.order_item_tree if self.order_item_tree is not None and self.order_item_tree.winfo_exists() else None
+1757:        if not sel: raise ValueError("Select a P.O. item row in the Create P.O. window first.")
+1759:        if not vals: raise ValueError("Select an item row, not a heading.")
+1762:    def load_order_for_edit(self):
+1764:            oid=self._selected_order_id()
+1766:                row=c.execute("SELECT o.po,o.part_id,p.code,p.name,o.supplier,o.qty_ordered,o.unit_cost,o.order_date,o.expected_date,o.sent FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.id=?",(oid,)).fetchone()
+1767:            if not row: raise ValueError("P.O. item not found.")
+1769:            if sent: raise ValueError("Sent P.O.s cannot be edited.")
+1770:            vals={"PO Number":po,"Part ID":f"{pid} | {code} | {name}","Supplier":supplier,"Quantity Ordered":str(qty),"Unit Cost (PHP, VAT Inclusive)":str(float(cost or 0)),"Order Date (YYYY-MM-DD)":od or "","Expected Date (YYYY-MM-DD)":ed or ""}
+1771:            for k,v in vals.items():
+1772:                self.order_fields[k].delete(0,"end")
+1773:                self.order_fields[k].insert(0,v)
+1774:            self.fill_order_supplier()
+1775:            self.editing_order_id=oid
+1776:            messagebox.showinfo("Edit Order","The selected line is loaded. Change its details, then click Add Item to save the edit.")
+1777:        except (ValueError,TypeError) as e:
+1778:            messagebox.showerror("Edit Order",str(e))
+1779:    def update_order_item(self):
+1780:        return self.add_order()
+1781:    def delete_order_item(self):
+1783:            oid=self._selected_order_id()
+1785:                row=c.execute("SELECT sent,qty_received FROM orders WHERE id=?",(oid,)).fetchone()
+1786:                if not row: raise ValueError("Order item not found.")
+1787:                if row[0]: raise ValueError("Sent P.O.s cannot be changed.")
+1788:                if row[1]: raise ValueError("An item with receipts cannot be removed.")
+1790:                c.execute("DELETE FROM orders WHERE id=?",(oid,))
+1791:            self.refresh_orders(); self._po_window_refresh()
+1792:        except (ValueError,TypeError,sqlite3.Error) as e: messagebox.showerror("Remove Item",str(e))
+1794:    def confirm_purchase_order(self):
+1796:            po=self.order_fields.get("PO Number").get().strip() if self.order_fields else ""
+1797:            if not po: raise ValueError("Enter the P.O. number in the Create P.O. window first.")
+1799:                row=c.execute("SELECT MIN(confirmed),MAX(sent) FROM orders WHERE po=?",(po,)).fetchone()
+1800:                if not row: raise ValueError(f"No items have been added to P.O. {po}.")
+1801:                if row[1]: raise ValueError(f"P.O. {po} has already been sent.")
+1802:                if row[0]: raise ValueError(f"P.O. {po} is already created. Click Send when you are ready.")
+1803:                count=c.execute("SELECT COUNT(*) FROM orders WHERE po=?",(po,)).fetchone()[0]
+1804:                if not count: raise ValueError("This P.O. has no items.")
+1805:                if not messagebox.askyesno("Create Purchase Order",f"Create P.O. {po} with {count} item line(s)?\n\nThis confirms the P.O. but does not send it to Receiving. Click Send when it is ready to be received."): return
+1806:                c.execute("UPDATE orders SET confirmed=1 WHERE po=?",(po,))
+1807:            self.refresh_orders(); self._po_window_refresh()
+1811:                self.po_send_button.configure(state="normal")
+1813:        except (ValueError,TypeError,sqlite3.Error) as e: messagebox.showerror("Create P.O.",str(e))
+1815:    def send_current_purchase_order(self):
+1816:        po=self.order_fields.get("PO Number").get().strip() if self.order_fields else ""
+1820:        self.send_purchase_order(po)
+1822:            sent=c.execute("SELECT MAX(sent) FROM orders WHERE po=?",(po,)).fetchone()
+1827:            self.order_item_tree=None
+1830:            self.refresh_orders(); self.refresh_receipts()
+1832:    def refresh_orders(self):
+1833:        if not hasattr(self,"order_tree"): return
+1834:        self.clear_tree(self.order_tree)
+1836:            rows=c.execute("""SELECT o.po,COALESCE(MAX(o.supplier),''),COUNT(*),SUM(o.qty_ordered),SUM(o.qty_received),SUM(o.qty_ordered-o.qty_received),MIN(o.order_date),MAX(o.expected_date),CASE WHEN MIN(o.confirmed)=0 THEN 'Unconfirmed Draft' WHEN MAX(o.sent)=0 THEN 'Confirmed - Not Sent' WHEN SUM(o.qty_received)=0 THEN 'Sent / Pending' WHEN SUM(o.qty_received)<SUM(o.qty_ordered) THEN 'Partial' ELSE 'Complete' END FROM orders o GROUP BY o.po ORDER BY MAX(o.id) DESC""").fetchall()
+1838:        for row in rows:
+1839:            if selected_status == "All" or row[8] == selected_status:
+1840:                self.order_tree.insert("","end",values=row)
+1844:        ttk.Label(self.receiving,text="Parts Received",font=("Arial",17,"bold")).pack(anchor="w")
+1845:        ttk.Label(self.receiving,text="View sent purchase orders and their receiving progress. Double-click a P.O. to see all item and receipt details.").pack(anchor="w",pady=5)
+1852:        self.receipt_tree=self.make_tree(self.receiving,("po","supplier","lines","ordered","received","remaining","orderdate","expected","status"),("P.O. Number","Supplier","Item Lines","Qty Ordered","Qty Received","Qty Remaining","Order Date","Received Date","Status"))
+1864:                self.receive_po_entry.insert(0,po)
+1869:        win.title("Receive Purchase Order")
+1871:        ttk.Label(win,text="Receive Purchase Order",font=("Arial",16,"bold")).pack(anchor="w",padx=12,pady=10)
+1880:        self.receive_po_info.pack(anchor="w",padx=14,pady=6)
+1882:        # Scrollable list: one quantity field for every item on this P.O.
+1886:        scroll=ttk.Scrollbar(lines_box,orient="vertical",command=canvas.yview)
+1891:        canvas_window=canvas.create_window((0,0),window=self.receive_lines_frame,anchor="nw")
+1894:        headers=("Part Code / Name","Qty Ordered","Already Received","Remaining","Unit Cost","Qty Arrived Now")
+1895:        for col,label in enumerate(headers):
+1900:        ttk.Label(actions,text="Leave a quantity blank or enter 0 to skip that item.").pack(side="left",padx=8)
+1904:            self.receive_po_entry.insert(0,po)
+1908:        if not self.receipt_window or not self.receipt_window.winfo_exists():
+1914:            header=c.execute("SELECT MAX(supplier),MIN(order_date),MAX(expected_date),MIN(confirmed),MAX(sent),COUNT(*) FROM orders WHERE po=?",(po,)).fetchone()
+1915:            rows=c.execute("SELECT o.id,p.code,p.name,o.qty_ordered,o.qty_received,o.qty_ordered-o.qty_received,COALESCE(o.unit_cost,0) FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.po=? ORDER BY o.id",(po,)).fetchall()
+1916:        for child in self.receive_lines_frame.winfo_children():
+1920:        if not rows or not header or not header[4]:
+1921:            self.receive_po_info.config(text=f"P.O. {po} was not found or has not been sent. Only sent P.O.s can be received.")
+1923:        supplier,order_date,expected,confirmed,sent,count=header
+1924:        self.receive_po_info.config(text=f"P.O. {po} | Supplier: {supplier or '—'} | Order Date: {order_date or '—'} | Expected: {expected or '—'}")
+1925:        for index,row in enumerate(rows,start=1):
+1926:            oid,code,name,ordered,received,remaining,cost=row
+1928:            for col,value in enumerate((ordered,received,remaining,f"₱{float(cost or 0):,.2f}"),start=1):
+1933:                qty_entry.insert(0,str(remaining))
+1935:                qty_entry.insert(0,"0")
+1938:        for col,width in enumerate((280,100,120,100,120,140)):
+1944:                raise ValueError("Load a sent P.O. first.")
+1946:            for oid,entry in self.receive_qty_entries.items():
+1950:                    raise ValueError("Received quantities cannot be negative.")
+1954:                raise ValueError("Enter at least one quantity greater than zero.")
+1956:            if not messagebox.askyesno("Confirm Receiving",f"Record the entered quantities for {len(entries)} item line(s) under P.O. {po}?\n\nItems left blank or set to zero will be skipped.",parent=self.receipt_window):
+1960:                for oid,qty in entries:
+1961:                    order=c.execute("SELECT o.part_id,o.qty_ordered,o.qty_received,p.stock,o.unit_cost,o.confirmed,o.sent,o.po FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.id=?",(oid,)).fetchone()
+1962:                    if not order:
+1963:                        raise ValueError(f"P.O. item {oid} was not found.")
+1964:                    pid,ordered,received,old_stock,unit_cost,confirmed,sent,row_po=order
+1965:                    if row_po!=po or not confirmed or not sent:
+1966:                        raise ValueError("One or more items do not belong to this sent P.O.")
+1967:                    remaining=ordered-received
+1969:                        raise ValueError(f"Received quantity for item {oid} exceeds its remaining balance of {remaining}.")
+1970:                    c.execute("INSERT INTO receipts (order_id,qty,received_date,unit_cost) VALUES (?,?,?,?)",(oid,qty,date.today().isoformat(),unit_cost or 0))
+1971:                    self.last_receipt_id=c.execute("SELECT last_insert_rowid()").fetchone()[0]
+1972:                    c.execute("UPDATE orders SET qty_received=qty_received+? WHERE id=?",(qty,oid))
+1973:                    c.execute("UPDATE parts SET stock=?,cost=? WHERE id=?",(old_stock+qty,unit_cost or 0,pid))
+1974:                    c.execute("INSERT INTO stock_movements (part_id,movement_type,quantity,reference,notes,movement_date) VALUES (?,?,?,?,?,?)",(pid,"STOCK IN",qty,f"PO {po}","Purchase order receiving",date.today().isoformat()))
+1976:            self.refresh_receipts(); self.refresh_orders(); self.refresh_parts(); self.refresh_home(); self.refresh_history(); self.refresh_report_summary()
+1978:            messagebox.showinfo("Receiving Saved",f"Recorded {total_units} unit(s) across {len(entries)} item line(s) for P.O. {po}.",parent=self.receipt_window)
+1981:        except (ValueError,TypeError,sqlite3.Error) as e:
+1982:            messagebox.showerror("Cannot Receive P.O.",str(e),parent=self.receipt_window if self.receipt_window and self.receipt_window.winfo_exists() else None)
+1984:    def receive_order_selected(self,event=None):
+1985:        # Kept for compatibility with older receiving screens.
+1992:                raise ValueError("Load a P.O. and select an item line first.")
+1996:                raise ValueError("Quantity received must be greater than zero.")
+1998:                order=c.execute("SELECT o.part_id,o.qty_ordered,o.qty_received,p.stock,o.unit_cost,o.confirmed,o.sent,o.po FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.id=?",(oid,)).fetchone()
+1999:                if not order:
+2000:                    raise ValueError("P.O. item was not found.")
+2001:                pid,ordered,received,old_stock,unit_cost,confirmed,sent,po=order
+2002:                if not confirmed or not sent:
+2003:                    raise ValueError("Only confirmed and sent P.O.s can be received.")
+2004:                remaining=ordered-received
+2006:                    raise ValueError("This item has already been fully received.")
+2008:                    raise ValueError(f"Quantity exceeds the remaining balance. Only {remaining} unit(s) remain.")
+2009:                cur=c.execute("INSERT INTO receipts (order_id,qty,received_date,unit_cost) VALUES (?,?,?,?)",(oid,qty,date.today().isoformat(),unit_cost or 0))
+2011:                c.execute("UPDATE orders SET qty_received=qty_received+? WHERE id=?",(qty,oid))
+2012:                c.execute("UPDATE parts SET stock=?,cost=? WHERE id=?",(old_stock+qty,unit_cost or 0,pid))
+2013:                c.execute("INSERT INTO stock_movements (part_id,movement_type,quantity,reference,notes,movement_date) VALUES (?,?,?,?,?,?)",(pid,"STOCK IN",qty,f"PO {po}","Purchase order receiving",date.today().isoformat()))
+2014:            self.refresh_receipts(); self.refresh_orders(); self.refresh_parts(); self.refresh_home(); self.refresh_history(); self.refresh_report_summary()
+2016:            messagebox.showinfo("Receipt Saved",f"Received {qty} unit(s) for P.O. {po}. Cost was automatically taken from the P.O.")
+2019:        except (ValueError,TypeError,sqlite3.Error) as e:
+2020:            messagebox.showerror("Cannot Receive Item",str(e))
+2024:            messagebox.showwarning("No Receipt","Record a receipt first in this session.")
+2027:            row=c.execute("SELECT r.id,o.po,p.code,p.name,o.supplier,r.qty,r.unit_cost,r.received_date FROM receipts r JOIN orders o ON o.id=r.order_id JOIN parts p ON p.id=o.part_id WHERE r.id=?",(self.last_receipt_id,)).fetchone()
+2029:            messagebox.showerror("Receipt Not Found","The receipt record could not be found.")
+2041:            header=c.execute("SELECT MAX(supplier),MIN(order_date),(SELECT MAX(r.received_date) FROM receipts r JOIN orders ox ON ox.id=r.order_id WHERE ox.po=orders.po) FROM orders WHERE po=?",(po,)).fetchone()
+2042:            rows=c.execute("SELECT p.code,p.name,o.qty_ordered,o.qty_received,o.qty_ordered-o.qty_received,COALESCE(o.unit_cost,0) FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.po=? ORDER BY o.id",(po,)).fetchall()
+2043:            history=c.execute("SELECT r.received_date,p.code,p.name,r.qty,r.unit_cost FROM receipts r JOIN orders o ON o.id=r.order_id JOIN parts p ON p.id=o.part_id WHERE o.po=? ORDER BY r.id DESC",(po,)).fetchall()
+2047:        ttk.Label(win,text=f"P.O. {po}",font=("Arial",16,"bold")).pack(anchor="w",padx=12,pady=8)
+2048:        ttk.Label(win,text=f"Supplier: {header[0] or '—'} | Order Date: {header[1] or '—'} | Received Date: {header[2] or 'Not received yet'}").pack(anchor="w",padx=12,pady=4)
+2049:        ttk.Label(win,text="P.O. Items",font=("Arial",11,"bold")).pack(anchor="w",padx=12,pady=(8,2))
+2050:        tree=self.make_tree(win,("code","part","ordered","received","remaining","cost"),("Part Code","Part Name","Ordered","Received","Remaining","Unit Cost"))
+2051:        for row in rows:
+2052:            vals=list(row); vals[5]=f"₱{float(vals[5] or 0):,.2f}"; tree.insert("","end",values=vals)
+2053:        ttk.Label(win,text="Receiving History",font=("Arial",11,"bold")).pack(anchor="w",padx=12,pady=(10,2))
+2055:        for row in history:
+2056:            vals=list(row); vals[4]=f"₱{float(vals[4] or 0):,.2f}"; hist.insert("","end",values=vals)
+2057:        ttk.Button(win,text="Receive More from This P.O.",command=lambda:(win.destroy(),self.open_receive_po_window(po))).pack(anchor="w",padx=12,pady=10)
+2064:            rows=c.execute("""SELECT o.po,COALESCE(MAX(o.supplier),''),COUNT(*),SUM(o.qty_ordered),SUM(o.qty_received),SUM(o.qty_ordered-o.qty_received),MIN(o.order_date),(SELECT MAX(r.received_date) FROM receipts r JOIN orders ox ON ox.id=r.order_id WHERE ox.po=o.po),CASE WHEN SUM(o.qty_received)=0 THEN 'Pending' WHEN SUM(o.qty_received)<SUM(o.qty_ordered) THEN 'Partial' ELSE 'Complete' END FROM orders o WHERE o.confirmed=1 AND o.sent=1 GROUP BY o.po ORDER BY MAX(o.id) DESC""").fetchall()
+2065:        for row in rows:
+2066:            self.receipt_tree.insert("","end",values=row)
+2068:        ttk.Label(self.sales,text="Item Release / Sales",font=("Arial",17,"bold")).pack(anchor="w")
+2069:        ttk.Label(self.sales,text="View saved releases here. Double-click a sale to see its full details.").pack(anchor="w",pady=5)
+2086:                for key, value in preset.items():
+2089:                        self.sale_fields[key].insert(0, str(value or ""))
+2095:        ttk.Label(win, text="New Sales / Release Items to Customer", font=("Arial", 16, "bold")).pack(anchor="w", padx=12, pady=10)
+2102:        for i, (label, key) in enumerate(fields):
+2133:        ttk.Label(items_frame, text="Add as many parts as needed. Search by Part Code or Part Name; quantity and price are entered for each item.", foreground="#3B6D91").pack(anchor="w", padx=4, pady=(0, 6))
+2136:        for col, (label, width) in enumerate((("Part Code", 22), ("Part Name", 34), ("Quantity", 10), ("Unit Price (PHP)", 15), ("", 8))):
+2147:                parts = c.execute("SELECT code,name FROM parts ORDER BY code").fetchall()
+2148:            code_entry = ttk.Combobox(row_frame, width=22, values=[f"{code} | {name}" for code, name in parts])
+2149:            name_entry = ttk.Combobox(row_frame, width=34, values=[f"{name} | {code}" for code, name in parts])
+2165:            for col, weight in ((0, 2), (1, 3)):
+2170:                    code_entry.insert(0, str(initial["part"]))
+2172:                    name_entry.insert(0, str(initial["part_name"]))
+2174:                    qty_entry.insert(0, str(initial["qty"]))
+2184:        ttk.Button(items_frame, text="+ Add Another Part", command=add_item_row).pack(anchor="w", padx=4, pady=6)
+2187:            for key, value in preset.items():
+2190:                    self.sale_fields[key].insert(0, str(value or ""))
+2191:            # A customer order preset starts with its requested part and quantity.
+2192:            if preset.get("part") or preset.get("part_name"):
+2193:                self.sale_items[0]["part"].insert(0, str(preset.get("part", "")))
+2194:                self.sale_items[0]["part_name"].insert(0, str(preset.get("part_name", "")))
+2195:                self.sale_items[0]["qty"].insert(0, str(preset.get("qty", "")))
+2211:            rows = c.execute("SELECT p.code,p.name,s.quantity,s.unit_price,s.total FROM sales s JOIN parts p ON p.id=s.part_id WHERE COALESCE(NULLIF(s.sale_group,0),s.id)=COALESCE((SELECT NULLIF(sale_group,0) FROM sales WHERE id=?),?) ORDER BY s.id", (sale_id, sale_id)).fetchall()
+2217:        ttk.Label(win, text=f"Sale / Release #{sale_id}", font=("Arial", 15, "bold")).pack(anchor="w", padx=12, pady=10)
+2223:        for label, value in zip(labels, header):
+2226:            ttk.Label(line, text=label, font=("Arial", 10, "bold"), width=20).pack(side="left", anchor="w")
+2227:            ttk.Label(line, text=str(value if value not in (None, "") else "—"), wraplength=600).pack(side="left", anchor="w")
+2228:        ttk.Label(body, text="Released Items", font=("Arial", 11, "bold")).pack(anchor="w", pady=(6, 2))
+2230:        for row in rows:
+2231:            tree.insert("", "end", values=(row[0], row[1], row[2], f"₱{float(row[3] or 0):,.2f}", f"₱{float(row[4] or 0):,.2f}"))
+2232:        ttk.Label(body, text=f"Grand Total: ₱{sum(float(r[4] or 0) for r in rows):,.2f}", font=("Arial", 11, "bold")).pack(anchor="e", pady=8)
+2233:        ttk.Button(win, text="Print Release Slip", command=lambda: self.print_sale_by_id(sale_id)).pack(anchor="w", padx=12, pady=8)
+2238:            items = c.execute("SELECT p.code,p.name,s.quantity,s.unit_price,s.total FROM sales s JOIN parts p ON p.id=s.part_id WHERE COALESCE(NULLIF(s.sale_group,0),s.id)=COALESCE((SELECT NULLIF(sale_group,0) FROM sales WHERE id=?),?) ORDER BY s.id", (sale_id, sale_id)).fetchall()
+2242:            item_rows = [(r[0], r[1], r[2], f"₱{float(r[3] or 0):,.2f}", f"₱{float(r[4] or 0):,.2f}") for r in items]
+2243:            self._open_printable_html("Customer Release Slip", details, item_rows, ("Part Code", "Part Name", "Quantity", "Unit Price", "Line Total"), total_label="TOTAL PURCHASED", total_value=f"₱{sum(float(r[4] or 0) for r in items):,.2f}")
+2246:        f = {k: e.get().strip() for k, e in self.sale_fields.items()}
+2249:                raise ValueError("Customer name is required.")
+2251:                raise ValueError("Add at least one part to this sale.")
+2253:            for number, item in enumerate(self.sale_items, start=1):
+2260:                    raise ValueError(f"Select a part for item {number}.")
+2263:                except (ValueError, TypeError):
+2264:                    raise ValueError(f"Enter a whole-number quantity for item {number}.")
+2266:                    raise ValueError(f"Quantity for item {number} must be greater than zero.")
+2268:                    part = c.execute("SELECT id,name,stock,code,cost FROM parts WHERE code=? COLLATE NOCASE OR name=? COLLATE NOCASE LIMIT 1", (raw, raw)).fetchone()
+2270:                    raise ValueError(f"Part for item {number} was not found. Search by its exact code or name.")
+2273:                    raise ValueError(f"Pricing could not be found for {part[3]}.")
+2276:                    raise ValueError(f"Selling price for {part[3]} cannot be negative.")
+2277:                purchase_cost = float(part[4] or 0)
+2281:                customer_row = c.execute("SELECT customer_code,customer_name,address,contact_number FROM customers WHERE customer_code=? COLLATE NOCASE OR customer_name=? COLLATE NOCASE", (customer_lookup, f["customer"])).fetchone()
+2283:                    raise ValueError("Customer not found in Customer Management. Add/register the customer first.")
+2285:                # Validate combined quantities for duplicate part lines before changing stock.
+2287:                for part, qty, price, purchase_cost in prepared:
+2289:                for part_id, total_qty in requested.items():
+2291:                    if not current or total_qty > current[0]:
+2294:                        raise ValueError(f"Insufficient stock for {part_code}. Available: {available}; requested: {total_qty}.")
+2295:                today = date.today().isoformat()
+2298:                for part, qty, price, purchase_cost in prepared:
+2300:                    if not current or qty > current[0]:
+2301:                        raise ValueError(f"Insufficient stock for {part[3]}.")
+2303:                    c.execute("INSERT INTO sales (customer_name,customer_code,customer_address,contact_number,part_id,quantity,unit_price,total,release_date,sale_group,unit_cost_at_sale,payment_type,notes) VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?)", (customer, code, address, contact, part[0], qty, price, line_total, today, purchase_cost, f.get("payment_type") or "Cash", f.get("notes", "")))
+2304:                    line_id = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+2311:                    c.execute("INSERT INTO stock_movements (part_id,movement_type,quantity,reference,notes,movement_date) VALUES(?,?,?,?,?,?)", (part[0], "STOCK OUT", qty, f"SALE {line_id}", f"Released to {customer} (Sale #{first_sale_id})", today))
+2313:            self.refresh_sales(); self.refresh_parts(); self.refresh_home(); self.refresh_history(); self.refresh_report_summary()
+2320:        except (ValueError, sqlite3.Error) as e:
+2321:            messagebox.showerror("Cannot Release Items", str(e))
+2334:                ORDER BY MIN(s.id) DESC""").fetchall()
+2335:        for row in rows:
+2338:            display[8] = f"₱{float(display[8] or 0):,.2f}"
+2339:            self.sales_tree.insert("", "end", values=display)
+2342:        """Offer customer code/name matches while the release form is being typed."""
+2353:                "WHERE customer_code LIKE ? OR customer_name LIKE ? ORDER BY customer_name LIMIT 30",
+2356:        widget.configure(values=[f"{code} | {name}" for code, name in rows])
+2382:            rows = c.execute("SELECT customer_code,customer_name FROM customers WHERE customer_name LIKE ? OR customer_code LIKE ? ORDER BY customer_name LIMIT 30", (f"%{term}%", f"%{term}%")).fetchall()
+2383:        widget.configure(values=[f"{name} | {code}" for code, name in rows])
+2405:                row = c.execute("SELECT customer_code,customer_name,address,contact_number FROM customers WHERE customer_name=? COLLATE NOCASE", (value,)).fetchone()
+2407:                row = c.execute("SELECT customer_code,customer_name,address,contact_number FROM customers WHERE customer_code=? COLLATE NOCASE", (value,)).fetchone()
+2408:        for key in ("code", "customer", "address", "contact"):
+2412:                entry.insert(0, row[("code", "customer", "address", "contact").index(key)] or "")
+2414:            # Do not leave the previous customer's details in the form after a bad lookup.
+2418:    def build_customer_orders(self):
+2419:        ttk.Label(self.customer_orders, text="Customer Orders", font=("Arial", 17, "bold")).pack(anchor="w")
+2420:        ttk.Label(self.customer_orders, text="Record customer requests separately from supplier purchase orders. Orders do not reduce stock until released.").pack(anchor="w", pady=4)
+2421:        form = ttk.LabelFrame(self.customer_orders, text="New Customer Order", padding=10)
+2422:        form.pack(fill="x", pady=8)
+2424:        labels = [("Customer name or code", "customer_lookup"), ("Customer Code", "code"), ("Customer Name", "customer"),
+2426:        for i,(label,key) in enumerate(labels):
+2428:            ttk.Label(form,text=label).grid(row=r*2,column=col,sticky="w",padx=4)
+2430:                ent=ttk.Combobox(form,width=24)
+2431:                ent.bind("<KeyRelease>", self.customer_order_lookup_search)
+2432:                ent.bind("<<ComboboxSelected>>", self.customer_order_selected)
+2433:                ent.bind("<FocusOut>", self.customer_order_lookup)
+2435:                ent=ttk.Combobox(form,width=24)
+2437:                    codes=c.execute("SELECT code FROM parts ORDER BY code").fetchall()
+2438:                ent.configure(values=[x[0] for x in codes])
+2439:                ent.bind("<<ComboboxSelected>>", self.fill_customer_order_price)
+2440:                ent.bind("<FocusOut>", self.fill_customer_order_price)
+2442:                ent=ttk.Entry(form,width=24,state="readonly")
+2443:            else: ent=ttk.Entry(form,width=24)
+2446:        ttk.Button(form,text="Save Customer Order",command=self.save_customer_order).grid(row=4,column=0,columnspan=2,pady=7)
+2447:        ttk.Button(form,text="Clear",command=self.clear_customer_order_form).grid(row=4,column=2,columnspan=2,pady=7)
+2448:        actions=ttk.Frame(self.customer_orders); actions.pack(anchor="w",pady=5)
+2449:        ttk.Button(actions,text="Load Selected Order to Release",command=self.load_customer_order_to_release).pack(side="left",padx=4)
+2450:        ttk.Button(actions,text="Mark Selected Completed",command=self.complete_customer_order).pack(side="left",padx=4)
+2451:        ttk.Button(actions,text="Print Selected Order",command=self.print_selected_customer_order).pack(side="left",padx=4)
+2452:        self.customer_orders_tree=self.make_tree(self.customer_orders,
+2454:          ("Order ID","Date","Customer Code","Customer","Part Code","Qty","Unit Price","Total","Status"))
+2455:        self.refresh_customer_orders()
+2457:    def customer_order_lookup_search(self,event=None):
+2462:            rows=c.execute("SELECT customer_code,customer_name FROM customers WHERE customer_code LIKE ? OR customer_name LIKE ? ORDER BY customer_name LIMIT 30",(f"%{term}%",f"%{term}%")).fetchall()
+2463:        widget.configure(values=[f"{code} | {name}" for code,name in rows])
+2465:    def customer_order_selected(self,event=None):
+2467:        self.fill_customer_order_fields(code)
+2469:    def customer_order_lookup(self,event=None):
+2471:        self.fill_customer_order_fields(code)
+2473:    def fill_customer_order_fields(self,code):
+2475:            row=c.execute("SELECT customer_code,customer_name,address,contact_number FROM customers WHERE customer_code=? COLLATE NOCASE",(code,)).fetchone()
+2477:                row=c.execute("SELECT customer_code,customer_name,address,contact_number FROM customers WHERE customer_name=? COLLATE NOCASE",(code,)).fetchone()
+2478:        for key in ("code", "customer", "address", "contact"):
+2482:            for key, val in zip(("code", "customer", "address", "contact"), row):
+2484:                e.insert(0, val or "")
+2486:    def save_customer_order(self):
+2487:        f={k:e.get().strip() for k,e in self.co_fields.items()}
+2489:            if not f["customer"] or not f["part"]: raise ValueError("Select a registered customer and enter a part code.")
+2492:            if not pricing: raise ValueError("Part code not found.")
+2494:            if qty<=0 or price<0: raise ValueError("Quantity must be positive and price cannot be negative.")
+2496:                customer=c.execute("SELECT customer_code,customer_name,address,contact_number FROM customers WHERE customer_code=? COLLATE NOCASE OR customer_name=? COLLATE NOCASE",(f["code"],f["customer"])).fetchone()
+2497:                if not customer: raise ValueError("Customer not found in Customer Management. Add/register them first.")
+2498:                part=c.execute("SELECT id FROM parts WHERE code=? COLLATE NOCASE",(f["part"],)).fetchone()
+2499:                if not part: raise ValueError("Part code not found.")
+2501:                c.execute("INSERT INTO customer_orders(customer_code,customer_name,customer_address,contact_number,part_id,quantity,unit_price,total,order_date,status) VALUES(?,?,?,?,?,?,?,?,?, 'Pending')",(customer[0],customer[1],customer[2],customer[3],part[0],qty,price,total,date.today().isoformat()))
+2502:            self.refresh_customer_orders(); self.clear_customer_order_form()
+2503:            messagebox.showinfo("Order Saved",f"Customer order saved. Total: ₱{total:,.2f}. Stock was not deducted.")
+2504:        except (ValueError,sqlite3.Error) as e: messagebox.showerror("Cannot Save Order",str(e))
+2506:    def clear_customer_order_form(self):
+2507:        for key, e in self.co_fields.items():
+2510:    def refresh_customer_orders(self):
+2511:        if not hasattr(self,"customer_orders_tree"): return
+2512:        self.clear_tree(self.customer_orders_tree)
+2514:            rows=c.execute("SELECT o.id,o.order_date,o.customer_code,o.customer_name,p.code,o.quantity,o.unit_price,o.total,o.status FROM customer_orders o JOIN parts p ON p.id=o.part_id ORDER BY o.id DESC").fetchall()
+2515:        for row in rows:
+2516:            display=list(row); display[6]=f"₱{display[6]:,.2f}"; display[7]=f"₱{display[7]:,.2f}"; self.customer_orders_tree.insert("","end",values=display)
+2518:    def load_customer_order_to_release(self):
+2519:        sel=self.customer_orders_tree.selection()
+2521:            messagebox.showwarning("Select Order","Select an order first.")
+2523:        vals=self.customer_orders_tree.item(sel[0],"values")
+2526:            row=c.execute("SELECT o.customer_code,o.customer_name,o.customer_address,o.contact_number,p.code,o.quantity,o.unit_price,o.status FROM customer_orders o JOIN parts p ON p.id=o.part_id WHERE o.id=?",(oid,)).fetchone()
+2529:            messagebox.showwarning("Order Status","Only pending orders can be loaded for release.")
+2534:            self.set_entry_text(self.sale_items[0]["price"], f"{float(row[6] or 0):.2f}")
+2535:    def complete_customer_order(self):
+2536:        sel=self.customer_orders_tree.selection()
+2537:        if not sel: messagebox.showwarning("Select Order","Select an order first."); return
+2538:        oid=self.customer_orders_tree.item(sel[0],"values")[0]
+2539:        with connect() as c: c.execute("UPDATE customer_orders SET status='Completed' WHERE id=? AND status='Pending'",(oid,))
+2540:        self.refresh_customer_orders()
+2543:    def _open_printable_html(self, title, record_rows, table_rows=None, table_headers=None, total_label=None, total_value=None):
+2544:        import html, webbrowser
+2546:        for i in range(0, len(record_rows), 2):
+2547:            cells="".join(f"<th>{html.escape(str(k))}</th><td>{html.escape(str(v))}</td>" for k,v in record_rows[i:i+2])
+2552:            head="".join(f"<th>{html.escape(str(h))}</th>" for h in table_headers)
+2553:            body="".join("<tr>"+"".join(f"<td>{html.escape(str(v))}</td>" for v in row)+"</tr>" for row in table_rows)
+2556:        company_name = self.get_setting("company_name", "").strip() or "DIS - DETAILED INFORMATION SYSTEM"
+2557:        company_lines = "<br>".join(html.escape(self.get_setting(key, "").strip()) for key in ("company_address", "company_phone", "company_details") if self.get_setting(key, "").strip())
+2559:        <style>body{{font-family:Arial,sans-serif;margin:35px;color:#111}}h1{{text-align:center;margin-bottom:4px}}.company{{text-align:center;white-space:pre-line;color:#444}}table{{border-collapse:collapse;width:100%;margin-top:14px}}th,td{{border:1px solid #777;padding:5px 7px;text-align:left;font-size:11px}}th{{background:#eee}}table.details{{table-layout:auto}}table.details th{{white-space:nowrap;width:1%}}table.details td{{width:24%}}table.items th,table.items td{{padding:4px 6px;font-size:10px}}.grand-total{{text-align:right;font-size:15px;font-weight:bold;margin-top:12px;padding:8px;border-top:2px solid #111}}.print{{margin-bottom:15px}}@media print{{.print{{display:none}}}}</style></head>
+2572:    def print_selected_customer_order(self):
+2573:        sel=self.customer_orders_tree.selection() if hasattr(self,"customer_orders_tree") else ()
+2574:        if not sel: messagebox.showwarning("Select Order","Select a customer order first."); return
+2575:        order_id=self.customer_orders_tree.item(sel[0],"values")[0]
+2577:            row=c.execute("SELECT o.id,o.order_date,o.customer_name,o.customer_code,o.customer_address,o.contact_number,p.code,p.name,o.quantity,o.unit_price,o.total,o.status FROM customer_orders o JOIN parts p ON p.id=o.part_id WHERE o.id=?",(order_id,)).fetchone()
+2579:            keys=("Customer Order ID","Order Date","Customer Name","Customer Code","Address","Contact Number","Part Code","Part Name","Quantity","Unit Price","Total","Status")
+2581:            self._open_printable_html("Customer Order Slip",list(zip(keys,vals)))
+2585:                  font=("Arial", 17, "bold")).pack(anchor="w")
+2586:        ttk.Label(self.customers, text="Maintain customer records here. Saved customers auto-fill the Item Release form.").pack(anchor="w", pady=5)
+2587:        form = ttk.LabelFrame(self.customers, text="Add / Edit Customer", padding=10)
+2588:        form.pack(fill="x", pady=8)
+2593:        for i, (label, key) in enumerate(fields):
+2595:            ttk.Label(form, text=label).grid(row=r*2, column=col, sticky="w", padx=5)
+2596:            entry = ttk.Entry(form, width=30)
+2600:        buttons = ttk.Frame(form)
+2605:        ttk.Button(buttons, text="Clear Form", command=self.clear_customer_form).pack(side="left", padx=4)
+2608:        self.customer_search.pack(anchor="w", pady=(4, 6))
+2609:        self.customer_search.insert(0, "Search customers by code, name, or contact...")
+2614:        self.customer_tree.bind("<Double-1>", self.open_customer_editor)
+2617:    def open_customer_editor(self, event=None):
+2626:            messagebox.showwarning("Customer", "This customer record could not be found.")
+2631:        ttk.Label(win, text="Edit Customer Details", font=("Arial", 15, "bold")).pack(anchor="w", padx=12, pady=10)
+2632:        form = ttk.LabelFrame(win, text="Customer Information", padding=12)
+2633:        form.pack(fill="both", expand=True, padx=12, pady=6)
+2636:        for i, (label, key) in enumerate(fields):
+2638:            ttk.Label(form, text=label).grid(row=r*2, column=col, sticky="w", padx=6, pady=(5, 0))
+2639:            entry = ttk.Entry(form, width=38)
+2641:            entry.insert(0, str(row[i] or ""))
+2643:        form.columnconfigure(0, weight=1)
+2644:        form.columnconfigure(1, weight=1)
+2646:            data = {key: entry.get().strip() for key, entry in entries.items()}
+2647:            if not data["code"] or not data["name"]:
+2655:                self.clear_customer_form()
+2658:            except sqlite3.IntegrityError:
+2659:                messagebox.showerror("Duplicate Code", "That customer code is already assigned to another customer.", parent=win)
+2665:    def clear_customer_form(self):
+2667:        for entry in self.customer_entries.values():
+2671:        v = {k: e.get().strip() for k, e in self.customer_entries.items()}
+2672:        if not v["code"] or not v["name"]:
+2677:                c.execute("INSERT INTO customers(customer_code,customer_name,address,contact_number,email,notes) VALUES(?,?,?,?,?,?)",
+2679:            self.clear_customer_form()
+2682:        except sqlite3.IntegrityError:
+2683:            messagebox.showerror("Duplicate Code", "That customer code already exists.")
+2688:            messagebox.showwarning("Select Customer", "Select a customer record first.")
+2692:        for key, value in zip(("code", "name", "address", "contact", "email", "notes"), values[1:]):
+2694:            self.customer_entries[key].insert(0, str(value or ""))
+2698:            messagebox.showwarning("No Customer", "Load a customer before updating.")
+2700:        v = {k: e.get().strip() for k, e in self.customer_entries.items()}
+2701:        if not v["code"] or not v["name"]:
+2708:            self.clear_customer_form()
+2710:            messagebox.showinfo("Updated", "Customer record updated.")
+2711:        except sqlite3.IntegrityError:
+2712:            messagebox.showerror("Duplicate Code", "That customer code is already assigned to another customer.")
+2720:        if messagebox.askyesno("Confirm Delete", "Delete this customer from the customer list? Existing sales history will remain."):
+2724:            self.clear_customer_form()
+2735:                             "WHERE customer_code LIKE ? OR customer_name LIKE ? OR contact_number LIKE ? ORDER BY customer_name",
+2737:        for row in rows:
+2738:            self.customer_tree.insert("", "end", values=row)
+2745:        ).pack(anchor="w")
+2747:        form = ttk.LabelFrame(
+2750:        form.pack(fill="x", pady=10)
+2761:        for i, (label, key) in enumerate(fields):
+2764:            ttk.Label(form, text=label).grid(
+2768:            entry = ttk.Entry(form, width=35)
+2776:            form, text="Add Supplier",
+2791:            text="Register and manage your supplier information here."
+2792:        ).pack(anchor="w", pady=5)
+2797:            for k, e in self.supplier_entries.items()
+2800:        if not v["code"] or not v["name"]:
+2810:                    INSERT INTO suppliers
+2815:            for entry in self.supplier_entries.values():
+2824:        except sqlite3.IntegrityError:
+2825:            messagebox.showerror(
+2827:                "Supplier Code or Supplier Name already exists."
+2838:                ORDER BY supplier_name
+2841:        for row in rows:
+2842:            self.supplier_tree.insert("", "end", values=row)
+2843:    def build_history(self):
+2845:        ttk.Label(self.history, text="Stock Movement History",
+2846:                  font=("Arial", 17, "bold")).pack(anchor="w")
+2847:        ttk.Label(self.history,
+2848:                  text="Records stock received through purchase orders and items released through sales."
+2849:                  ).pack(anchor="w", pady=5)
+2850:        self.history_tree = self.make_tree(
+2851:            self.history,
+2855:        self.history_tree.bind("<Double-1>", self.view_stock_history_details)
+2856:        self.refresh_history()
+2858:    def view_stock_history_details(self, event=None):
+2859:        selected = self.history_tree.selection()
+2861:        movement_id = int(self.history_tree.item(selected[0], "values")[0])
+2866:                       COALESCE((SELECT o.supplier FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+2867:                       COALESCE((SELECT o.supplier_code FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+2868:                       COALESCE((SELECT o.supplier_address FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+2869:                       COALESCE((SELECT o.supplier_phone FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+2870:                       COALESCE((SELECT o.order_date FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+2871:                       COALESCE((SELECT o.expected_date FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+2872:                       COALESCE((SELECT r.id FROM receipts r JOIN orders o ON o.id=r.order_id WHERE m.reference='PO '||o.po AND o.part_id=m.part_id AND r.qty=m.quantity AND r.received_date=m.movement_date ORDER BY r.id DESC LIMIT 1),0),
+2873:                       COALESCE((SELECT r.unit_cost FROM receipts r JOIN orders o ON o.id=r.order_id WHERE m.reference='PO '||o.po AND o.part_id=m.part_id AND r.qty=m.quantity AND r.received_date=m.movement_date ORDER BY r.id DESC LIMIT 1),0),
+2884:        labels = ["History ID","Movement Date","Part Code","Part Name","Movement Type","Quantity","Reference","Notes","Supplier","Supplier Code","Supplier Address","Supplier Phone","P.O. Order Date","P.O. Expected Date","Receipt ID","Receiving Unit Cost (VAT Inclusive)","Sale ID","Customer","Customer Code","Customer Address","Customer Contact","Sales Unit Price","Sales Total"]
+2885:        win = tk.Toplevel(self.root); win.title(f"Stock History Details — #{movement_id}"); self.fit_window(win, 760, 720, 680, 560)
+2886:        ttk.Label(win,text="Stock Movement Details",font=("Arial",16,"bold")).pack(anchor="w",padx=12,pady=10)
+2888:        for i,(label,value) in enumerate(zip(labels,row)):
+2894:    def refresh_history(self):
+2895:        if not hasattr(self, "history_tree"):
+2897:        self.clear_tree(self.history_tree)
+2904:                ORDER BY m.id DESC
+2906:        for row in rows:
+2907:            self.history_tree.insert("", "end", values=row)
+2912:            messagebox.showerror("Administrator Only", "Please sign in again.")
+2917:        except sqlite3.Error:
+2921:        if actual_role != "Administrator":
+2922:            messagebox.showerror("Administrator Only", "This action is restricted to an active Administrator account. Please sign in again if your access was recently changed.")
+2927:        # Scrollable control page: account tools remain visible on short screens.
+2931:        scrollbar = ttk.Scrollbar(shell, orient="vertical", command=canvas.yview)
+2934:        window_id = canvas.create_window((0, 0), window=content, anchor="nw")
+2940:        ttk.Label(content, text="Administrator Control", font=("Arial", 18, "bold")).pack(anchor="w", pady=(0, 6))
+2941:        ttk.Label(content, text=f"Signed in as: {self.current_username}  |  Role: Administrator").pack(anchor="w", pady=(0, 12))
+2943:        account_box = ttk.LabelFrame(content, text="Administrator Account Management", padding=12)
+2947:            "Administrators always have full access. The original owner account and the last Administrator are protected."
+2948:        ), wraplength=900).pack(anchor="w", pady=(0, 8))
+2953:        self.admin_account_tree.column("username", width=260, anchor="w")
+2954:        self.admin_account_tree.column("role", width=180, anchor="center")
+2957:        ttk.Label(account_box, text="Tip: Double-click a standard User account to open its function-access checklist.", foreground="#475569").pack(anchor="w", pady=(0, 6))
+2960:        ttk.Button(account_buttons, text="Add Administrator Account", command=self.admin_add_account).pack(side="left", padx=(0, 6))
+2961:        ttk.Button(account_buttons, text="Authorize Selected User", command=lambda: self.admin_change_account_role("Administrator")).pack(side="left", padx=6)
+2962:        ttk.Button(account_buttons, text="Revoke Selected Administrator", command=lambda: self.admin_change_account_role("User")).pack(side="left", padx=6)
+2965:        password_buttons = ttk.Frame(account_box)
+2966:        password_buttons.pack(fill="x", pady=(8, 0))
+2967:        ttk.Button(password_buttons, text="Reset Selected Account Password", command=self.admin_reset_account_password).pack(side="left")
+2968:        ttk.Label(password_buttons, text="Passwords cannot be viewed; an Administrator can set a new one.", foreground="#475569").pack(side="left", padx=10)
+2973:        ttk.Label(sales_box, text="Administrators always have access. They can also grant selected user accounts permission to delete posted sales. When an Administrator deletes a sale, they can choose whether to also remove it from recognized backup files in a selected folder.", wraplength=900).pack(anchor="w", pady=(0, 8))
+2974:        ttk.Button(sales_box, text="Delete Selected Posted Sale", command=self.admin_delete_sale).pack(anchor="w")
+2976:        inv_box = ttk.LabelFrame(content, text="Inventory Used in Transactions", padding=12)
+2978:        ttk.Label(inv_box, text="Administrators always have access. They can grant selected users separate permissions to edit existing inventory items and archive inventory. Archiving preserves linked history. Permanent deletion is a separate Administrator-only action and can also remove that item's linked records from selected backup files.", wraplength=900).pack(anchor="w", pady=(0, 8))
+2979:        ttk.Button(inv_box, text="Archive Selected Inventory Item", command=self.delete_part).pack(side="left", padx=(0, 8))
+2980:        ttk.Button(inv_box, text="Permanently Delete Inventory + Backup Copies", command=self.admin_permanently_delete_inventory).pack(side="left")
+2982:        backup_box = ttk.LabelFrame(content, text="Backup Storage Cleanup (Administrator Only)", padding=12)
+2987:            "or remove individual records from a backup. Backups in other folders are not affected."
+2988:        ), wraplength=900).pack(anchor="w", pady=(0, 8))
+2989:        ttk.Button(backup_box, text="Manage Backup Storage / Delete Old Backups",
+2990:                   command=self.admin_manage_backup_storage).pack(anchor="w")
+2992:    def admin_manage_backup_storage(self):
+2993:        # Re-check the signed-in account at action time; any active Administrator is allowed.
+2996:        from tkinter import filedialog
+2998:        folder = filedialog.askdirectory(
+3008:        dialog.title("Manage Backup Storage")
+3015:        ttk.Label(outer, text=f"Folder: {backup_dir}", wraplength=730).pack(anchor="w", pady=(0, 6))
+3017:            "Only files named ah_parts_backup_*.db are listed. Select one or more old backups to delete. "
+3018:            "The active database (ah_parts.db) is never listed or deleted here."
+3019:        ), wraplength=730).pack(anchor="w", pady=(0, 8))
+3026:        tree.column("filename", width=390, anchor="w")
+3027:        tree.column("modified", width=160, anchor="center")
+3028:        tree.column("size", width=110, anchor="e")
+3030:        scrollbar = ttk.Scrollbar(outer, orient="vertical", command=tree.yview)
+3032:        scrollbar.place(in_=tree, relx=1.0, rely=0, relheight=1.0, anchor="ne")
+3036:        summary.pack(anchor="w", pady=(7, 4))
+3039:            for item in tree.get_children():
+3045:                candidates = sorted(backup_dir.iterdir(), key=lambda item: item.name.casefold())
+3046:                for candidate in candidates:
+3053:                    except OSError:
+3057:                    tree.insert("", "end", iid=item_id, values=(
+3065:            except OSError as err:
+3073:                messagebox.showwarning("Select Backups", "Select one or more backup files first.", parent=dialog)
+3075:            selected_paths = [paths_by_id[item] for item in selected if item in paths_by_id]
+3077:            for candidate in selected_paths:
+3080:                except OSError:
+3082:            names = "\n".join(candidate.name for candidate in selected_paths[:8])
+3084:                names += f"\n...and {len(selected_paths) - 8} more"
+3089:                "Deleted backup files cannot be restored. The active database will not be changed.",
+3096:            for candidate in selected_paths:
+3097:                # Re-validate the filename immediately before deletion.
+3104:                except OSError as err:
+3124:        if not self._require_admin() or not hasattr(self, "admin_account_tree"):
+3126:        for item in self.admin_account_tree.get_children():
+3129:            rows = c.execute("SELECT username, COALESCE(role,'User') FROM users ORDER BY username COLLATE NOCASE").fetchall()
+3130:        for username, role in rows:
+3131:            self.admin_account_tree.insert("", "end", iid=username, values=(username, role))
+3133:    def admin_reset_account_password(self):
+3141:        dialog.title("Reset Account Password")
+3149:        ttk.Label(box, text="Reset Account Password", font=("Arial", 14, "bold")).pack(anchor="w", pady=(0, 6))
+3150:        ttk.Label(box, text=f"Selected account: {username}").pack(anchor="w", pady=(0, 10))
+3151:        ttk.Label(box, text="New password (at least 10 characters)").pack(anchor="w")
+3152:        new_password_entry = ttk.Entry(box, width=38, show="*")
+3153:        new_password_entry.pack(fill="x", pady=(3, 9))
+3154:        ttk.Label(box, text="Confirm new password").pack(anchor="w")
+3155:        confirm_password_entry = ttk.Entry(box, width=38, show="*")
+3156:        confirm_password_entry.pack(fill="x", pady=(3, 8))
+3158:        show_new_password = tk.BooleanVar(value=False)
+3159:        def toggle_reset_password_visibility():
+3160:            mask = "" if show_new_password.get() else "*"
+3161:            new_password_entry.configure(show=mask)
+3162:            confirm_password_entry.configure(show=mask)
+3166:            text="Show password while typing",
+3167:            variable=show_new_password,
+3168:            command=toggle_reset_password_visibility
+3169:        ).pack(anchor="w", pady=(0, 10))
+3171:        def save_new_password():
+3175:            new_password = new_password_entry.get()
+3176:            confirm_password = confirm_password_entry.get()
+3177:            if len(new_password) < 10:
+3178:                messagebox.showwarning("Weak Password", "The new password must have at least 10 characters.", parent=dialog)
+3180:            if new_password != confirm_password:
+3181:                messagebox.showerror("Password Mismatch", "The passwords do not match.", parent=dialog)
+3184:                "Confirm Password Reset",
+3185:                f"Set a new password for account '{username}'? The old password will no longer work.",
+3190:            password_hash = make_hash(new_password, salt)
+3194:                        "UPDATE users SET salt=?, password_hash=? WHERE username=?",
+3195:                        (salt, password_hash, username)
+3198:                    messagebox.showerror("Account Not Found", "This account no longer exists. Refresh the account list and try again.", parent=dialog)
+3211:                messagebox.showinfo("Password Reset", f"A new password has been set for '{username}'. Give the new password to that account holder securely.", parent=dialog)
+3213:            except sqlite3.Error as err:
+3214:                messagebox.showerror("Reset Failed", f"Could not reset the password: {err}", parent=dialog)
+3218:        ttk.Button(buttons, text="Save New Password", command=save_new_password).pack(side="right")
+3220:        new_password_entry.focus_set()
+3226:        dialog.title("Add Administrator Account")
+3232:        ttk.Label(box, text="Create Administrator Account", font=("Arial", 14, "bold")).pack(anchor="w", pady=(0, 12))
+3233:        ttk.Label(box, text="Username (at least 3 characters)").pack(anchor="w")
+3236:        ttk.Label(box, text="Password (at least 10 characters)").pack(anchor="w")
+3237:        password_entry = ttk.Entry(box, width=38, show="*")
+3238:        password_entry.pack(fill="x", pady=(3, 9))
+3239:        ttk.Label(box, text="Confirm password").pack(anchor="w")
+3245:            password = password_entry.get()
+3250:            if len(password) < 10:
+3251:                messagebox.showwarning("Weak Password", "Password must have at least 10 characters.", parent=dialog)
+3253:            if password != confirm:
+3254:                messagebox.showerror("Password Mismatch", "The passwords do not match.", parent=dialog)
+3259:                    c.execute("INSERT INTO users (username, salt, password_hash, role) VALUES (?, ?, ?, 'Administrator')",
+3260:                              (username, salt, make_hash(password, salt)))
+3261:                    for permission_key, _label in self.PERMISSION_LABELS:
+3262:                        c.execute("INSERT OR REPLACE INTO user_permissions(username, permission_key, allowed) VALUES(?,?,1)",
+3265:                messagebox.showinfo("Administrator Created", f"Administrator account '{username}' was created successfully.", parent=dialog)
+3267:            except sqlite3.IntegrityError:
+3268:                messagebox.showerror("Username Already Exists", "Choose a different username.", parent=dialog)
+3269:            except sqlite3.Error as err:
+3270:                messagebox.showerror("Create Failed", f"Could not create the account: {err}", parent=dialog)
+3272:        ttk.Button(box, text="Create Administrator", command=create).pack(anchor="e")
+3284:        if new_role != "Administrator" and username == protected_owner:
+3285:            messagebox.showerror("Protected Owner Account", "The original protected Administrator account cannot be downgraded.")
+3287:        if username == self.current_username and new_role != "Administrator":
+3288:            messagebox.showerror("Account Protected", "You cannot revoke Administrator access from the account currently signed in.")
+3293:                messagebox.showerror("Account Not Found", "Refresh the account list and try again.")
+3300:            if old_role == "Administrator" and new_role != "Administrator":
+3301:                admin_count = c.execute("SELECT COUNT(*) FROM users WHERE role='Administrator'").fetchone()[0]
+3303:                    messagebox.showerror("Last Administrator Protected", "The last Administrator account cannot be downgraded.")
+3312:        except sqlite3.Error as err:
+3313:            messagebox.showerror("Update Failed", f"Could not update the account: {err}")
+3332:            messagebox.showerror("Account Not Found", "Refresh the account list and try again.")
+3336:        if role == "Administrator":
+3337:            messagebox.showinfo("Administrator Full Access", f"{username} is an Administrator. Administrator accounts always have full access. Revoke Administrator status first if you want to set limited access.")
+3349:        ttk.Label(box, text=f"FUNCTION ACCESS: {username}", font=("Arial", 15, "bold")).pack(anchor="w", pady=(0, 5))
+3350:        ttk.Label(box, text="Check only the sections this account is allowed to open.").pack(anchor="w", pady=(0, 8))
+3352:        current = {item[0] for item in allowed_rows}
+3358:        permission_canvas = tk.Canvas(list_frame, highlightthickness=0, borderwidth=0)
+3359:        permission_scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=permission_canvas.yview)
+3364:        permission_window = permission_canvas.create_window((0, 0), window=permission_list, anchor="nw")
+3374:        for key, label in self.PERMISSION_LABELS:
+3377:            ttk.Checkbutton(permission_list, text=label, variable=var).pack(anchor="w", pady=4)
+3380:            for var in vars_by_key.values():
+3393:                    for key, var in vars_by_key.items():
+3395:                            "INSERT INTO user_permissions(username, permission_key, allowed) VALUES(?,?,?) "
+3403:                    messagebox.showinfo("Access Updated", f"Permissions for {username} have been saved.", parent=dialog)
+3406:            except sqlite3.Error as err:
+3407:                messagebox.showerror("Save Failed", f"Could not save permissions: {err}", parent=dialog)
+3411:    def _purge_rows_from_backup_db(self, conn, record_type, identifier):
+3412:        """Remove one selected record and its directly linked rows from a backup DB."""
+3419:            return {row[1] for row in conn.execute(f'PRAGMA table_info("{name}")').fetchall()}
+3421:        if record_type == "account":
+3423:            if "user_permissions" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} and "username" in columns("user_permissions"):
+3427:            # Replace this account name in free-text stock audit notes while retaining the event.
+3429:                conn.execute("UPDATE stock_movements SET notes=REPLACE(notes, ?, '[deleted account]') WHERE instr(notes, ?) > 0", (username, username))
+3432:        if record_type == "inventory":
+3436:            # Receipts are linked to purchase orders, which in turn identify the part.
+3437:            order_ids = []
+3438:            if table_exists("orders") and "part_id" in columns("orders"):
+3439:                order_ids = [r[0] for r in conn.execute("SELECT id FROM orders WHERE part_id=?", (part_id,)).fetchall()]
+3440:            if order_ids and table_exists("receipts") and "order_id" in columns("receipts"):
+3441:                placeholders = ",".join("?" for _ in order_ids)
+3442:                conn.execute(f"DELETE FROM receipts WHERE order_id IN ({placeholders})", order_ids)
+3444:            # stock movements, purchase orders and customer orders.
+3445:            table_names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
+3446:            for table in table_names:
+3455:        if record_type == "sale":
+3462:                sale_ids = [r[0] for r in sale_rows]
+3463:                for _sale_id, part_id, quantity in sale_rows:
+3467:                    refs = [f"SALE {sid}" for sid in sale_ids] + [f"SALE DELETE {group_id}"]
+3469:                        placeholders = ",".join("?" for _ in refs)
+3480:        raise ValueError("Unsupported permanent-cleanup record type")
+3482:    def _purge_backup_copies_with_live_change(self, record_type, identifier, live_change):
+3484:        from tkinter import filedialog
+3485:        folder = filedialog.askdirectory(
+3499:            candidates = sorted(
+3500:                [x for x in backup_dir.iterdir() if x.is_file()
+3505:        except OSError as err:
+3506:            messagebox.showerror("Backup Folder Error", str(err), parent=self.root)
+3514:        replaced = []
+3517:            # Build and validate every cleaned backup copy before replacing any original.
+3518:            for index, original in enumerate(candidates):
+3520:                src = sqlite3.connect(str(original))
+3521:                dst = sqlite3.connect(str(stage_path))
+3527:                check = sqlite3.connect(str(stage_path))
+3529:                    result = check.execute("PRAGMA quick_check").fetchone()
+3530:                    if not result or result[0] != "ok":
+3531:                        raise sqlite3.DatabaseError(f"Backup {original.name} failed SQLite integrity check")
+3532:                    check.execute("BEGIN IMMEDIATE")
+3533:                    self._purge_rows_from_backup_db(check, record_type, identifier)
+3535:                    result = check.execute("PRAGMA quick_check").fetchone()
+3536:                    if not result or result[0] != "ok":
+3537:                        raise sqlite3.DatabaseError(f"Cleaned backup {original.name} failed integrity check")
+3543:                staged.append((original, stage_path))
+3545:            # Keep rollback copies until the live change and all backup replacements succeed.
+3546:            rollback_dir = staging / "originals"
+3548:            for index, (original, _stage_path) in enumerate(staged):
+3549:                shutil.copy2(original, rollback_dir / f"original_{index}.db")
+3552:            live_conn.execute("BEGIN IMMEDIATE")
+3556:                for original, stage_path in staged:
+3557:                    os.replace(stage_path, original)
+3558:                    replaced.append(original)
+3562:                for index, original in enumerate(replaced):
+3563:                    shutil.copy2(rollback_dir / f"original_{index}.db", original)
+3572:                "The selected record and its linked data were removed from these backup copies. "
+3573:                "Other files, folders and unrelated records were left unchanged.",
+3584:            # Restore any backup files already replaced if a later step failed.
+3586:                rollback_dir = staging / "originals"
+3588:                    for index, original in enumerate(replaced):
+3589:                        saved = rollback_dir / f"original_{index}.db"
+3591:                            shutil.copy2(saved, original)
+3594:            messagebox.showerror(
+3597:                "Review the backup folder before trying again. The program attempted to restore any backup files it had already replaced.",
+3602:            shutil.rmtree(staging, ignore_errors=True)
+3604:    def admin_permanently_delete_inventory(self):
+3608:        dialog.title("Permanently Delete Inventory and Backup Data")
+3615:            "Choose an inventory item to permanently remove from the active database and the backup files you select. "
+3616:            "This also removes its linked sales, purchase orders, receipts, customer orders and stock-history rows."
+3617:        ), wraplength=710).pack(anchor="w", pady=(0, 8))
+3619:        for col, label, width in (("id", "ID", 60), ("code", "Part Code", 150), ("name", "Part Name", 340), ("status", "Status", 100)):
+3621:            tree.column(col, width=width, anchor="w" if col in ("code", "name") else "center")
+3624:            rows = c.execute("SELECT id,code,name,COALESCE(is_active,1) FROM parts ORDER BY code").fetchall()
+3625:        for part_id, code, name, active in rows:
+3626:            tree.insert("", "end", values=(part_id, code, name, "Active" if active else "Archived"))
+3631:                messagebox.showwarning("Select Inventory", "Select an inventory item first.", parent=dialog)
+3635:                "Confirm Permanent Inventory Deletion",
+3637:                "This also deletes linked sales, purchase orders, receipts, customer orders and stock movements for this item. "
+3638:                "This cannot be undone. Unrelated records are retained.",
+3644:                order_ids = [r[0] for r in conn.execute("SELECT id FROM orders WHERE part_id=?", (int(part_id),)).fetchall()] if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orders'").fetchone() else []
+3645:                if order_ids:
+3646:                    placeholders = ",".join("?" for _ in order_ids)
+3647:                    conn.execute(f"DELETE FROM receipts WHERE order_id IN ({placeholders})", order_ids)
+3648:                table_names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
+3649:                for table in table_names:
+3652:                    cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()}
+3657:            if self._purge_backup_copies_with_live_change("inventory", int(part_id), live_change):
+3659:                self.clear_part_form()
+3660:                self.refresh_parts(); self.refresh_home(); self.refresh_report_summary(); self.refresh_sales(); self.refresh_history()
+3670:            messagebox.showerror("Account Protected", "You cannot delete the account currently signed in.")
+3674:            messagebox.showerror("Protected Owner Account", "The original protected Administrator account cannot be deleted.")
+3679:                messagebox.showerror("Account Not Found", "Refresh the account list and try again.")
+3682:            if row[0] == "Administrator":
+3683:                admin_count = c.execute("SELECT COUNT(*) FROM users WHERE role='Administrator'").fetchone()[0]
+3685:                    messagebox.showerror("Last Administrator Protected", "The last Administrator account cannot be deleted.")
+3702:                    conn.execute("UPDATE stock_movements SET notes=REPLACE(notes, ?, '[deleted account]') WHERE instr(notes, ?) > 0", (username, username))
+3709:                    c.execute("UPDATE stock_movements SET notes=REPLACE(notes, ?, '[deleted account]') WHERE instr(notes, ?) > 0", (username, username))
+3712:        except sqlite3.Error as err:
+3713:            messagebox.showerror("Delete Failed", f"Could not delete account: {err}")
+3716:        if not self._can_perform("delete_posted_sales"):
+3717:            messagebox.showerror("Access Denied", "Your account is not authorized to delete posted sales.")
+3727:                messagebox.showerror("Not Found", "The selected sale no longer exists.")
+3732:            messagebox.showerror("Not Found", "No sale lines were found.")
+3734:        if self.current_role == "Administrator":
+3748:            if not messagebox.askyesno("Confirm Sale Deletion", f"Delete posted Sale #{group_id}?\n\nThis removes all lines in the release and returns the released quantities to inventory. Existing backups are not changed."):
+3752:            today = date.today().isoformat()
+3754:                for line_id, part_id, qty in lines:
+3756:                    conn.execute("INSERT INTO stock_movements (part_id,movement_type,quantity,reference,notes,movement_date) VALUES (?,?,?,?,?,?)", (part_id, "SALE REVERSAL", qty, f"SALE DELETE {group_id}", f"User {self.current_username} (role: {self.current_role}) deleted posted sale #{group_id}; reversed line #{line_id}", today))
+3764:            self.refresh_sales(); self.refresh_parts(); self.refresh_home(); self.refresh_history(); self.refresh_report_summary()
+3766:        except sqlite3.Error as err:
+3767:            messagebox.showerror("Delete Failed", f"The sale could not be deleted: {err}")
+3770:        # Put the full settings form in a vertical scroll area so the Save button
+3771:        # remains reachable on shorter monitors and with Windows display scaling.
+3775:        scrollbar = ttk.Scrollbar(shell, orient="vertical", command=canvas.yview)
+3778:        canvas_window = canvas.create_window((0, 0), window=content, anchor="nw")
+3783:        ttk.Button(shell, text="Save Dashboard Settings", command=self.save_dashboard_settings).pack(side="bottom", anchor="w", pady=(8, 2))
+3785:        ttk.Label(content, text="Dashboard Settings", font=("Arial", 17, "bold")).pack(anchor="w")
+3786:        company = ttk.LabelFrame(content, text="Company Information", padding=12)
+3795:        for i, (label, key) in enumerate(fields):
+3800:            entry.insert(0, self.get_setting(key, ""))
+3805:        categories = ttk.LabelFrame(content, text="Inventory Categories", padding=12)
+3806:        categories.pack(fill="x", pady=10)
+3807:        ttk.Label(categories, text="Enter one inventory category per line. These options will appear in the Inventory Category list.").pack(anchor="w")
+3808:        self.category_list_text = tk.Text(categories, height=4, width=70, wrap="word")
+3809:        self.category_list_text.pack(fill="x", pady=5)
+3810:        self.category_list_text.insert("1.0", self.get_setting("inventory_categories", "Automotive parts\nMaintenance parts\nEquipment parts"))
+3812:        pricing = ttk.LabelFrame(content, text="Inventory Markup", padding=12)
+3817:        self.global_markup_entry.insert(0, self.get_setting("global_markup_percent", "0"))
+3821:        self.vat_percent_entry.insert(0, self.get_setting("vat_percent", "12"))
+3824:            text="Inventory cost with VAT is taken from the latest Receiving unit cost. "
+3827:                 "set to Use Global Markup; Individual Markup overrides it. Manual Price uses the exact amount entered on the part record.",
+3828:            wraplength=850, foreground="#3B6D91"
+3833:            markup = float(self.global_markup_entry.get().strip() or 0)
+3834:            vat_percent = float(self.vat_percent_entry.get().strip() or 0)
+3835:            if not math.isfinite(markup) or markup < 0:
+3836:                raise ValueError("Markup percentage must be a valid non-negative number.")
+3837:            if not math.isfinite(vat_percent) or vat_percent < 0 or vat_percent > 100:
+3838:                raise ValueError("VAT percentage must be between 0 and 100.")
+3839:            for key, entry in self.setting_entries.items():
+3843:            categories = [line.strip() for line in self.category_list_text.get("1.0", "end").splitlines() if line.strip()]
+3844:            if not categories: raise ValueError("Enter at least one inventory category.")
+3845:            self.save_setting("inventory_categories", "\n".join(dict.fromkeys(categories)))
+3846:            if hasattr(self, "category"): self.category.configure(values=self.get_inventory_categories())
+3851:                self.fill_customer_order_price()
+3852:            messagebox.showinfo("Settings Saved", "Company information, VAT, and markup settings were saved.")
+3853:        except ValueError as e:
+3854:            messagebox.showerror("Invalid Pricing Setting", str(e))
+3856:    def build_reports(self):
+3857:        ttk.Label(self.reports, text="Reports and Database Backup",
+3858:                  font=("Arial", 17, "bold")).pack(anchor="w")
+3859:        ttk.Label(self.reports,
+3860:                  text="View the sales profitability report here first. Export is optional and available after reviewing the report."
+3861:                  ).pack(anchor="w", pady=6)
+3863:        controls = ttk.Frame(self.reports)
+3864:        controls.pack(anchor="w", fill="x", pady=5)
+3865:        ttk.Button(controls, text="Refresh Sales Report",
+3866:                   command=self.refresh_sales_profit_report).pack(side="left", padx=4)
+3867:        ttk.Button(controls, text="View Sales Profit Report",
+3868:                   command=lambda: self.preview_report("sales_profit")).pack(side="left", padx=4)
+3869:        ttk.Button(controls, text="View Inventory Report",
+3870:                   command=lambda: self.preview_report("inventory")).pack(side="left", padx=4)
+3871:        ttk.Button(controls, text="View Purchase Orders Report",
+3872:                   command=lambda: self.preview_report("orders")).pack(side="left", padx=4)
+3873:        ttk.Button(controls, text="View Sales Report",
+3874:                   command=lambda: self.preview_report("sales")).pack(side="left", padx=4)
+3875:        ttk.Button(controls, text="View Customer Orders Report",
+3876:                   command=lambda: self.preview_report("customer_orders")).pack(side="left", padx=4)
+3877:        ttk.Button(controls, text="View Stock History Report",
+3878:                   command=lambda: self.preview_report("history")).pack(side="left", padx=4)
+3879:        ttk.Button(controls, text="Customer Sales Report",
+3880:                   command=self.open_customer_sales_report).pack(side="left", padx=4)
+3884:        report_box = ttk.LabelFrame(self.reports, text="Sales, Cost, VAT, Income and Remaining Stock", padding=8)
+3885:        report_box.pack(fill="both", expand=True, pady=8)
+3886:        ttk.Label(report_box,
+3887:                  text="VAT is calculated as the VAT portion included in the selling total, using the VAT rate in Settings. Gross Profit = Sales Total − Purchase Cost Total. Costs are saved from inventory/P.O. receiving at the time of each new sale.",
+3888:                  wraplength=1100).pack(anchor="w", pady=(0, 6))
+3891:        self.sales_profit_tree = self.make_tree(report_box, columns, headings)
+3892:        self.sales_profit_totals = ttk.Label(report_box, text="", font=("Arial", 10, "bold"), wraplength=1100)
+3893:        self.sales_profit_totals.pack(anchor="w", pady=(6, 0))
+3894:        self.refresh_sales_profit_report()
+3896:        self.report_summary = ttk.LabelFrame(self.reports, text="Current Inventory Summary", padding=10)
+3897:        self.report_summary.pack(fill="x", pady=6)
+3898:        self.refresh_report_summary()
+3912:                         CASE WHEN s.unit_cost_at_sale IS NULL THEN 'Estimated (older sale)' ELSE 'Recorded at sale' END AS cost_basis
+3914:                  ORDER BY s.release_date DESC,s.id DESC"""
+3916:    def refresh_sales_profit_report(self):
+3929:            for r in rows:
+3931:                          f"₱{float(r[7] or 0):,.2f}", f"₱{float(r[8] or 0):,.2f}",
+3932:                          f"₱{float(r[9] or 0):,.2f}", f"₱{float(r[10] or 0):,.2f}",
+3933:                          f"₱{float(r[11] or 0):,.2f}", f"₱{float(r[12] or 0):,.2f}",
+3935:                self.sales_profit_tree.insert("", "end", values=values)
+3936:            vat_rate = float(self.get_setting("vat_percent", "12") or 0)
+3938:                f"TOTALS  |  Qty Sold: {int(totals[0] or 0):,}  |  Item Cost: ₱{float(totals[1] or 0):,.2f}  |  "
+3939:                f"Sales Income: ₱{float(totals[2] or 0):,.2f}  |  VAT Included ({vat_rate:g}%): ₱{float(totals[3] or 0):,.2f}  |  "
+3940:                f"Gross Profit: ₱{float(totals[4] or 0):,.2f}"
+3942:        except sqlite3.Error as e:
+3943:            messagebox.showerror("Sales Report Error", str(e))
+3945:    def refresh_report_summary(self):
+3946:        if not hasattr(self, "report_summary"):
+3948:        for child in self.report_summary.winfo_children():
+3955:            low_stock = c.execute("SELECT COUNT(*) FROM parts WHERE stock<=reorder_level").fetchone()[0]
+3957:                f"Inventory Cost Value: ₱{stock_value:,.2f}     "
+3958:                f"Recorded Sales: ₱{sales_total:,.2f}     Low Stock: {low_stock}")
+3959:        ttk.Label(self.report_summary, text=text, font=("Arial", 11, "bold")).pack(anchor="w")
+3961:            self.refresh_sales_profit_report()
+3963:    def print_report_html(self, title, headers, rows):
+3964:        """Create a print-friendly HTML report and open it in the default browser."""
+3965:        import html
+3966:        import tempfile
+3967:        import webbrowser
+3968:        table_head = "".join(f"<th>{html.escape(str(h))}</th>" for h in headers)
+3969:        table_rows = "".join("<tr>" + "".join(f"<td>{html.escape(str(v if v is not None else ''))}</td>" for v in row) + "</tr>" for row in rows)
+3971:        <style>body{{font-family:Arial,sans-serif;margin:20px;color:#111}}h1{{text-align:center;font-size:20px}}
+3972:        table{{border-collapse:collapse;width:100%;font-size:10pt}}th,td{{border:1px solid #777;padding:5px;text-align:left;word-break:break-word}}
+3976:        fd, path = tempfile.mkstemp(prefix="AH_report_", suffix=".html")
+3981:    def preview_report(self, report_type):
+3982:        """Show a report on screen; exporting is offered only from its preview."""
+3983:        self.export_report(report_type, preview_only=True)
+3985:    def export_report(self, report_type, preview_only=False):
+3986:        import csv
+3987:        from tkinter import filedialog
+3989:            "inventory": ("""SELECT p.code,p.name,p.category,p.unit,p.stock,p.reorder_level,
+4001:                         FROM parts p ORDER BY p.name""",
+4002:                          ["Part Code","Part Name","Category","Unit","Stock","Reorder Level","Cost Without VAT","Cost With VAT","Markup Type","Effective Markup %","Selling Price"]),
+4003:            "orders": ("""SELECT o.po,p.code,p.name,o.supplier,o.qty_ordered,o.qty_received,
+4004:                                o.qty_ordered-o.qty_received,o.unit_cost,o.order_date,o.expected_date
+4005:                         FROM orders o JOIN parts p ON p.id=o.part_id ORDER BY o.id DESC""",
+4006:                       ["PO Number","Part Code","Part Name","Supplier","Ordered","Received","Balance","Unit Cost (PHP, VAT Inclusive)","Order Date","Expected Date"]),
+4009:                         FROM sales s JOIN parts p ON p.id=s.part_id ORDER BY s.id DESC""",
+4013:            "customer_orders": ("""SELECT o.id,o.order_date,o.customer_code,o.customer_name,o.customer_address,o.contact_number,p.code,p.name,o.quantity,o.unit_price,o.total,o.status FROM customer_orders o JOIN parts p ON p.id=o.part_id ORDER BY o.id DESC""",
+4014:                      ["Order ID","Date","Customer Code","Customer","Address","Contact","Part Code","Part Name","Quantity","Unit Price","Total","Status"]),
+4015:            "history": ("""SELECT m.id,m.movement_date,p.code,p.name,m.movement_type,m.quantity,
+4017:                                  COALESCE((SELECT o.supplier FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+4018:                                  COALESCE((SELECT o.supplier_code FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+4019:                                  COALESCE((SELECT o.supplier_address FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+4020:                                  COALESCE((SELECT o.supplier_phone FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+4021:                                  COALESCE((SELECT o.order_date FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+4022:                                  COALESCE((SELECT o.expected_date FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+4023:                                  COALESCE((SELECT r.id FROM receipts r JOIN orders o ON o.id=r.order_id WHERE m.reference='PO '||o.po AND o.part_id=m.part_id AND r.qty=m.quantity AND r.received_date=m.movement_date ORDER BY r.id DESC LIMIT 1),0),
+4024:                                  COALESCE((SELECT r.unit_cost FROM receipts r JOIN orders o ON o.id=r.order_id WHERE m.reference='PO '||o.po AND o.part_id=m.part_id AND r.qty=m.quantity AND r.received_date=m.movement_date ORDER BY r.id DESC LIMIT 1),0),
+4032:                           FROM stock_movements m JOIN parts p ON p.id=m.part_id ORDER BY m.id DESC""",
+4033:                        ["ID","Date","Part Code","Part Name","Movement","Quantity","Reference","Notes","Supplier","Supplier Code","Supplier Address","Supplier Phone","P.O. Order Date","P.O. Expected Date","Receipt ID","Receiving Unit Cost (VAT Inclusive)","Sale ID","Customer","Customer Code","Customer Address","Customer Contact","Sales Unit Price","Sales Total"])
+4036:            query, headers = queries[report_type]
+4042:                preview.title(f"{report_type.replace('_', ' ').title()} - Report Preview")
+4045:                ttk.Label(preview, text=f"{report_type.replace('_', ' ').title()} Report Preview",
+4046:                          font=("Arial", 15, "bold")).pack(anchor="w", padx=12, pady=10)
+4047:                ttk.Label(preview, text=f"Records: {len(rows)}  |  Review the details below before exporting.").pack(anchor="w", padx=12, pady=(0, 8))
+4050:                tree = ttk.Treeview(table_frame, columns=[f"c{i}" for i in range(len(headers))],
+4052:                ybar = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
+4053:                xbar = ttk.Scrollbar(table_frame, orient="horizontal", command=tree.xview)
+4060:                for i, heading in enumerate(headers):
+4064:                for row in rows:
+4065:                    tree.insert("", "end", values=tuple(row))
+4069:                ttk.Button(footer, text="Print Report",
+4070:                           command=lambda: self.print_report_html(f"{report_type.replace('_', ' ').title()} Report", headers, rows)).pack(side="right", padx=5)
+4071:                ttk.Button(footer, text="Export to Excel (CSV)",
+4072:                           command=lambda: self.export_report(report_type)).pack(side="right", padx=5)
+4077:                initialfile=f"AH_{report_type}_report_{date.today().isoformat()}.csv",
+4086:            messagebox.showinfo("Export Complete", f"Report saved to:\n{path}")
+4087:        except (OSError, sqlite3.Error) as e:
+4088:            messagebox.showerror("Report Error", str(e))
+4090:    def open_customer_sales_report(self):
+4091:        """Open customer sales report preview with date, customer and item filters."""
+4093:        win.title("Customer Sales Report")
+4097:        ttk.Label(win, text="Customer Sales Report", font=("Arial", 16, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+4098:        ttk.Label(win, text="Choose a date range, optionally search a customer and/or item, then click View Report. Export is available only after the report is displayed.").pack(anchor="w", padx=12, pady=(0, 8))
+4100:        filters = ttk.LabelFrame(win, text="Report Filters", padding=8)
+4104:        start_entry.insert(0, date.today().replace(day=1).isoformat())
+4108:        end_entry.insert(0, date.today().isoformat())
+4110:        ttk.Label(filters, text="Customer from Customer Management (name or code; blank = all)").grid(row=0, column=2, sticky="w", padx=4)
+4115:                    "SELECT customer_name || ' (' || customer_code || ')' FROM customers ORDER BY customer_name COLLATE NOCASE"
+4117:            customer_entry.configure(values=[r[0] for r in customer_choices])
+4118:        except sqlite3.Error:
+4121:        ttk.Label(filters, text="Item from Sales Information (blank = all sold items)").grid(row=0, column=3, sticky="w", padx=4)
+4127:                                                  WHERE COALESCE(p.code,'')<>'' OR COALESCE(p.name,'')<>''
+4128:                                                  ORDER BY p.name COLLATE NOCASE,p.code COLLATE NOCASE""").fetchall()
+4129:            item_choice_map = {f"{code} - {name}": (code, name) for code,name in sold_items}
+4131:        except sqlite3.Error:
+4135:        def report_customer_search(event=None):
+4141:                        "WHERE customer_name LIKE ? OR customer_code LIKE ? "
+4142:                        "ORDER BY customer_name COLLATE NOCASE LIMIT 30",
+4145:                customer_entry.configure(values=[row[0] for row in matches])
+4147:            except sqlite3.Error:
+4150:        def report_item_search(event=None):
+4156:                        "WHERE p.code LIKE ? OR p.name LIKE ? "
+4157:                        "ORDER BY p.name COLLATE NOCASE,p.code COLLATE NOCASE LIMIT 30",
+4160:                item_entry.configure(values=[f"{code} - {name}" for code,name in matches])
+4162:            except sqlite3.Error:
+4165:        customer_entry.bind("<KeyRelease>", report_customer_search)
+4166:        item_entry.bind("<KeyRelease>", report_item_search)
+4174:        # Keep the report controls near the top so they remain visible on smaller screens.
+4177:        summary_label = ttk.Label(win, text="Enter filters and click Search / View Report.", font=("Arial", 10, "bold"), wraplength=980)
+4178:        summary_label.pack(anchor="w", padx=12, pady=5)
+4185:        for col, heading in zip(detail_cols, detail_heads):
+4188:        dy = ttk.Scrollbar(detail_box, orient="vertical", command=detail_tree.yview)
+4189:        dx = ttk.Scrollbar(detail_box, orient="horizontal", command=detail_tree.xview)
+4202:        for col, heading in zip(total_cols, total_heads):
+4205:        ty = ttk.Scrollbar(totals_box, orient="vertical", command=totals_tree.yview)
+4212:        report_state = {"detail_rows": [], "detail_headers": list(detail_heads), "summary_rows": [], "summary_headers": list(total_heads), "loaded": False}
+4214:        def run_report():
+4220:            except ValueError:
+4221:                messagebox.showerror("Invalid Date", "Please enter dates in YYYY-MM-DD format.", parent=win)
+4224:                messagebox.showerror("Invalid Date Range", "The start date must be on or before the end date.", parent=win)
+4229:            # or free text searched against the saved customer name/code on sales.
+4237:                where.append("(s.customer_name = ? COLLATE NOCASE OR COALESCE(s.customer_code,'') = ? COLLATE NOCASE)")
+4240:                where.append("(s.customer_name LIKE ? OR COALESCE(s.customer_code,'') LIKE ?)")
+4245:                    where.append("(p.code = ? COLLATE NOCASE AND p.name = ? COLLATE NOCASE)")
+4248:                    where.append("(p.code LIKE ? OR p.name LIKE ?)")
+4259:                               ORDER BY s.customer_name COLLATE NOCASE,s.release_date,s.id,p.name"""
+4268:                                ORDER BY s.customer_name COLLATE NOCASE"""
+4273:            except sqlite3.Error as e:
+4274:                messagebox.showerror("Customer Report Error", str(e), parent=win)
+4276:            for tree in (detail_tree, totals_tree):
+4278:            for row in detail_rows:
+4279:                detail_tree.insert("", "end", values=(row[0], row[1], row[2], row[3], row[4], row[5], row[6], f"₱{float(row[7] or 0):,.2f}", f"₱{float(row[8] or 0):,.2f}", row[9]))
+4280:            for row in summary_rows:
+4281:                totals_tree.insert("", "end", values=(row[0], row[1], row[2], row[3], f"₱{float(row[4] or 0):,.2f}", f"₱{float(row[5] or 0):,.2f}", f"₱{float(row[6] or 0):,.2f}"))
+4282:            all_total = sum(float(r[6] or 0) for r in summary_rows)
+4283:            cash_total = sum(float(r[4] or 0) for r in summary_rows)
+4284:            credit_total = sum(float(r[5] or 0) for r in summary_rows)
+4288:            report_state.update({"detail_rows": detail_rows, "summary_rows": summary_rows,
+4290:            export_detail_button.config(state="normal")
+4291:            export_summary_button.config(state="normal")
+4292:            open_report_preview()
+4294:        def open_report_preview():
+4295:            if not report_state["loaded"]:
+4298:            preview.title("Customer Sales Report — Preview")
+4301:            ttk.Label(preview, text="CUSTOMER SALES REPORT", font=("Arial", 16, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
+4302:            ttk.Label(preview, text=f"Period: {report_state['start']} to {report_state['end']} | Payment: {payment_filter.get()} | Customers: {len(report_state['summary_rows'])}").pack(anchor="w", padx=12, pady=(0, 6))
+4308:            for col, head in zip(preview_cols, preview_heads):
+4311:            pv_y = ttk.Scrollbar(preview_detail_box, orient="vertical", command=pv_tree.yview)
+4312:            pv_x = ttk.Scrollbar(preview_detail_box, orient="horizontal", command=pv_tree.xview)
+4319:            # for each customer, matching the requested review layout.
+4321:            for detail in report_state["detail_rows"]:
+4323:            summary_by_customer = {(row[0], row[1]): row for row in report_state["summary_rows"]}
+4324:            for customer_key, summary in summary_by_customer.items():
+4326:                pv_tree.insert("", "end", values=("", "", f"CUSTOMER: {customer_name}", customer_code, "", "", "", "", ""))
+4327:                for detail in details_by_customer.get(customer_key, []):
+4328:                    pv_tree.insert("", "end", values=(detail[0], detail[1], detail[2], detail[3], f"{detail[4]} - {detail[5]}", detail[6], f"₱{float(detail[7] or 0):,.2f}", f"₱{float(detail[8] or 0):,.2f}", detail[9]))
+4329:                pv_tree.insert("", "end", values=("", "", f"TOTAL PURCHASES — {customer_name}", customer_code, "", "", "", f"₱{float(summary[6] or 0):,.2f}", ""))
+4334:            totals_preview_tree = ttk.Treeview(totals_box_preview, columns=totals_preview_cols, show="headings", height=min(6, max(2, len(report_state["summary_rows"]))))
+4335:            for col, head in zip(totals_preview_cols, totals_preview_heads):
+4339:            for summary in report_state["summary_rows"]:
+4340:                totals_preview_tree.insert("", "end", values=(summary[0], summary[1], summary[2], summary[3], f"₱{float(summary[4] or 0):,.2f}", f"₱{float(summary[5] or 0):,.2f}", f"₱{float(summary[6] or 0):,.2f}"))
+4341:            grand_total_preview = sum(float(row[6] or 0) for row in report_state["summary_rows"])
+4342:            ttk.Label(preview, text=f"GRAND TOTAL OF ALL CUSTOMERS: ₱{grand_total_preview:,.2f}", font=("Arial", 12, "bold")).pack(anchor="e", padx=14, pady=5)
+4344:            ttk.Button(preview_actions, text="EXPORT", command=lambda: export_combined_report(preview)).pack(side="left", padx=5)
+4345:            ttk.Button(preview_actions, text="PRINT", command=lambda: print_customer_report(preview)).pack(side="left", padx=5)
+4348:        def export_combined_report(parent):
+4349:            import csv
+4350:            from tkinter import filedialog
+4351:            if not report_state["loaded"]:
+4354:                initialfile=f"customer_sales_report_{report_state['start']}_to_{report_state['end']}.csv",
+4361:                    writer.writerow([f"CUSTOMER SALES REPORT | {report_state['start']} to {report_state['end']} | Payment: {payment_filter.get()}"])
+4363:                    for detail in report_state["detail_rows"]:
+4367:                    for summary in report_state["summary_rows"]:
+4369:                    grand_total = sum(float(row[6] or 0) for row in report_state["summary_rows"])
+4371:                messagebox.showinfo("Export Complete", f"Report saved to:\n{path}", parent=parent)
+4372:            except OSError as exc:
+4373:                messagebox.showerror("Export Error", str(exc), parent=parent)
+4375:        def export_rows(kind):
+4376:            import csv
+4377:            from tkinter import filedialog
+4378:            if not report_state["loaded"]:
+4381:            headers = report_state["detail_headers"] if is_detail else report_state["summary_headers"]
+4382:            raw_rows = report_state["detail_rows"] if is_detail else report_state["summary_rows"]
+4386:                rows = [(r[0], r[1], r[2], r[3], round(float(r[4] or 0), 2), round(float(r[5] or 0), 2), round(float(r[6] or 0), 2)) for r in raw_rows]
+4389:                initialfile=f"customer_{suffix}_{report_state['start']}_to_{report_state['end']}.csv",
+4398:                messagebox.showinfo("Export Complete", f"Report saved to:\n{path}", parent=win)
+4399:            except OSError as e:
+4400:                messagebox.showerror("Export Error", str(e), parent=win)
+4402:        def print_customer_report(parent=None):
+4403:            parent = parent or win
+4404:            if not report_state["loaded"]:
+4405:                messagebox.showinfo("Customer Sales Report", "Please click Search / View Report first.", parent=parent)
+4407:            import html
+4408:            import tempfile
+4409:            import webbrowser
+4410:            start, end = report_state["start"], report_state["end"]
+4413:            for detail in report_state["detail_rows"]:
+4415:            summary_by_customer = {(row[0], row[1]): row for row in report_state["summary_rows"]}
+4417:            for customer_key, summary in summary_by_customer.items():
+4420:                for detail in details_by_customer.get(customer_key, []):
+4423:                        for value in (detail[0], detail[1], detail[4], detail[5], detail[6],
+4424:                                      f"₱{float(detail[7] or 0):,.2f}", f"₱{float(detail[8] or 0):,.2f}", detail[9])
+4426:                subtotal = f"₱{float(summary[6] or 0):,.2f}"
+4433:            grand_total = sum(float(row[6] or 0) for row in report_state["summary_rows"])
+4434:            total_rows = "".join("<tr>" + "".join(f"<td>{html.escape(str(value))}</td>" for value in (
+4435:                row[0], row[1], row[2], row[3], f"₱{float(row[4] or 0):,.2f}",
+4436:                f"₱{float(row[5] or 0):,.2f}", f"₱{float(row[6] or 0):,.2f}")) + "</tr>"
+4437:                for row in report_state["summary_rows"])
+4438:            title = f"Customer Sales Report ({start} to {end}) - Payment: {pay}"
+4440:            <style>body{{font-family:Arial,sans-serif;margin:20px;color:#111}}h1{{text-align:center;font-size:20px}}h2{{font-size:14px;margin-bottom:6px}}
+4441:            table{{border-collapse:collapse;width:100%;font-size:9pt;margin-bottom:4px}}th,td{{border:1px solid #777;padding:4px;text-align:left;word-break:break-word}}
+4452:        ttk.Button(actions, text="Search / View Report", command=run_report).pack(side="left", padx=4)
+4453:        ttk.Button(actions, text="Clear Search", command=lambda: (customer_entry.set(""), item_entry.delete(0, "end"), run_report())).pack(side="left", padx=4)
+4454:        export_detail_button = ttk.Button(actions, text="Export All Item Sales (CSV)", state="disabled", command=lambda: export_rows("detail"))
+4455:        export_detail_button.pack(side="left", padx=4)
+4456:        export_summary_button = ttk.Button(actions, text="Export Customer Totals (CSV)", state="disabled", command=lambda: export_rows("summary"))
+4457:        export_summary_button.pack(side="left", padx=4)
+4458:        ttk.Button(actions, text="Open Preview", command=open_report_preview).pack(side="left", padx=4)
+4462:        from tkinter import filedialog
+4463:        import shutil
+4466:            initialfile=f"ah_parts_backup_{date.today().isoformat()}.db",
+4472:            with connect() as source, sqlite3.connect(path) as destination:
+4475:        except sqlite3.Error as e:
+4476:            messagebox.showerror("Backup Failed", str(e))
+4486:        for col, heading in zip(columns, headings):
+4488:            tree.column(col, width=110, anchor="center")
+4491:            frame, orient="vertical", command=tree.yview
+4495:            frame, orient="horizontal", command=tree.xview
+4513:        for item in tree.get_children():

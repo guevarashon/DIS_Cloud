@@ -1,0 +1,33 @@
+﻿# Environment credentials and secrets
+.env
+.env.*
+!.env.example
+saved_login.dat
+
+# Python virtual environments
+.venv/
+.venv*/
+venv/
+env/
+
+# Python temporary files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local backups
+*.before_*
+
+# Editor and operating system files
+.DS_Store
+Thumbs.db
+
+# Sensitive credential files
+env.txt
+
+# Local backup folders
+LIVE_BACKUP/
+
+# Historical backup scripts
+*_before_*
+*Backup*.py

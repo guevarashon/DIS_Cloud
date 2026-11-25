@@ -1,0 +1,279 @@
+
+    def open_customer_editor(self, event=None):
+        selected = self.customer_tree.selection()
+        if not selected:
+            return
+
+        customer_id = self.customer_tree.item(selected[0], "values")[0]
+
+        try:
+            row = api_request(
+                f"/customers/{customer_id}",
+                token=self.api_token
+            )
+        except RuntimeError as err:
+            messagebox.showerror("Customer", str(err))
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Edit Customer - {row['customer_name']}")
+        self.fit_window(win, 760, 430, 620, 360)
+        ttk.Label(
+            win,
+            text="Edit Customer Details",
+            font=("Arial", 15, "bold")
+        ).pack(anchor="w", padx=12, pady=10)
+
+        form = ttk.LabelFrame(
+            win,
+            text="Customer Information",
+            padding=12
+        )
+        form.pack(fill="both", expand=True, padx=12, pady=6)
+
+        fields = (
+            ("Customer Code", "customer_code"),
+            ("Customer Name / Company", "customer_name"),
+            ("Address", "address"),
+            ("Contact Number", "contact_number"),
+            ("Email", "email"),
+            ("Notes", "notes")
+        )
+
+        entries = {}
+        for i, (label, key) in enumerate(fields):
+            r, col = divmod(i, 2)
+            ttk.Label(form, text=label).grid(
+                row=r * 2,
+                column=col,
+                sticky="w",
+                padx=6,
+                pady=(5, 0)
+            )
+            entry = ttk.Entry(form, width=38)
+            entry.grid(
+                row=r * 2 + 1,
+                column=col,
+                sticky="ew",
+                padx=6,
+                pady=4
+            )
+            entry.insert(0, str(row.get(key) or ""))
+            entries[key] = entry
+
+        form.columnconfigure(0, weight=1)
+        form.columnconfigure(1, weight=1)
+
+        def save_changes():
+            data = {
+                key: entry.get().strip()
+                for key, entry in entries.items()
+            }
+
+            if not data["customer_code"] or not data["customer_name"]:
+                messagebox.showwarning(
+                    "Required",
+                    "Customer code and name are required.",
+                    parent=win
+                )
+                return
+
+            try:
+                api_request(
+                    f"/customers/{customer_id}",
+                    method="PUT",
+                    payload=data,
+                    token=self.api_token
+                )
+                self.refresh_customers()
+                self.clear_customer_form()
+                win.destroy()
+                messagebox.showinfo(
+                    "Saved",
+                    "Customer changes saved successfully."
+                )
+            except RuntimeError as err:
+                messagebox.showerror(
+                    "Customer",
+                    str(err),
+                    parent=win
+                )
+
+        buttons = ttk.Frame(win)
+        buttons.pack(fill="x", padx=12, pady=10)
+        ttk.Button(
+            buttons,
+            text="Save Changes",
+            command=save_changes
+        ).pack(side="left", padx=4)
+        ttk.Button(
+            buttons,
+            text="Cancel",
+            command=win.destroy
+        ).pack(side="right", padx=4)
+
+    def clear_customer_form(self):
+        self.editing_customer_id = None
+        for entry in self.customer_entries.values():
+            entry.delete(0, "end")
+
+    def add_customer(self):
+        v = {
+            k: e.get().strip()
+            for k, e in self.customer_entries.items()
+        }
+
+        if not v["code"] or not v["name"]:
+            messagebox.showwarning(
+                "Required",
+                "Customer code and name are required."
+            )
+            return
+
+        payload = {
+            "customer_code": v["code"],
+            "customer_name": v["name"],
+            "address": v["address"],
+            "contact_number": v["contact"],
+            "email": v["email"],
+            "notes": v["notes"]
+        }
+
+        try:
+            api_request(
+                "/customers",
+                method="POST",
+                payload=payload,
+                token=self.api_token
+            )
+            self.clear_customer_form()
+            self.refresh_customers()
+            messagebox.showinfo("Saved", "Customer added successfully.")
+        except RuntimeError as err:
+            messagebox.showerror("Customer", str(err))
+
+    def load_customer(self):
+        selected = self.customer_tree.selection()
+        if not selected:
+            messagebox.showwarning(
+                "Select Customer",
+                "Select a customer record first."
+            )
+            return
+
+        values = self.customer_tree.item(selected[0])["values"]
+        self.editing_customer_id = values[0]
+
+        for key, value in zip(
+            ("code", "name", "address", "contact", "email", "notes"),
+            values[1:]
+        ):
+            self.customer_entries[key].delete(0, "end")
+            self.customer_entries[key].insert(0, str(value or ""))
+
+    def update_customer(self):
+        if not self.editing_customer_id:
+            messagebox.showwarning(
+                "No Customer",
+                "Load a customer before updating."
+            )
+            return
+
+        v = {
+            k: e.get().strip()
+            for k, e in self.customer_entries.items()
+        }
+
+        if not v["code"] or not v["name"]:
+            messagebox.showwarning(
+                "Required",
+                "Customer code and name are required."
+            )
+            return
+
+        payload = {
+            "customer_code": v["code"],
+            "customer_name": v["name"],
+            "address": v["address"],
+            "contact_number": v["contact"],
+            "email": v["email"],
+            "notes": v["notes"]
+        }
+
+        try:
+            api_request(
+                f"/customers/{self.editing_customer_id}",
+                method="PUT",
+                payload=payload,
+                token=self.api_token
+            )
+            self.clear_customer_form()
+            self.refresh_customers()
+            messagebox.showinfo("Updated", "Customer record updated.")
+        except RuntimeError as err:
+            messagebox.showerror("Customer", str(err))
+
+    def delete_customer(self):
+        selected = self.customer_tree.selection()
+        if not selected:
+            messagebox.showwarning(
+                "Select Customer",
+                "Select a customer first."
+            )
+            return
+
+        cid = self.customer_tree.item(selected[0], "values")[0]
+
+        if not messagebox.askyesno(
+            "Confirm Delete",
+            "Delete this customer from the customer list? "
+            "Existing sales history will remain."
+        ):
+            return
+
+        try:
+            api_request(
+                f"/customers/{cid}",
+                method="DELETE",
+                token=self.api_token
+            )
+            self.refresh_customers()
+            self.clear_customer_form()
+        except RuntimeError as err:
+            messagebox.showerror("Customer", str(err))
+
+    def refresh_customers(self, event=None):
+        if not hasattr(self, "customer_tree"):
+            return
+
+        self.clear_tree(self.customer_tree)
+
+        term = self.customer_search.get().strip()
+        if term.startswith("Search customers"):
+            term = ""
+
+        query = urllib.parse.urlencode({"search": term})
+
+        try:
+            result = api_request(
+                f"/customers?{query}",
+                token=self.api_token
+            )
+        except RuntimeError as err:
+            messagebox.showerror("Customers", str(err))
+            return
+
+        for row in result.get("customers", []):
+            self.customer_tree.insert(
+                "",
+                "end",
+                values=(
+                    row["id"],
+                    row["customer_code"],
+                    row["customer_name"],
+                    row["address"],
+                    row["contact_number"],
+                    row["email"],
+                    row["notes"]
+                )
+            )
