@@ -180,7 +180,9 @@ class PartsApp:
     def __init__(self, root):
         self.root = root
         self._sale_async_queue = queue.Queue()
+        self._po_async_queue = queue.Queue()
         self.root.after(50, self._process_sale_async_queue)
+        self.root.after(50, self._process_po_async_queue)
         self.root.title("DIS - Detailed Information System (Neon PostgreSQL)")
         self.fit_window(self.root, 1280, 820, 900, 620)
         setup()
@@ -771,6 +773,7 @@ class PartsApp:
         ("orders", "Parts Ordered / Purchase Orders"),
         ("unsend_purchase_orders", "Can Unsend and Delete P.O."),
         ("receiving", "Parts Received"),
+        ("manage_receipts", "Edit and Delete Receiving Records"),
         ("sales", "Item Release / Sales"),
         ("customer_orders", "Customer Orders"),
         ("customers", "View Customers"),
@@ -979,7 +982,7 @@ class PartsApp:
             ("PURCHASE ORDERS", "Create and track supplier P.O.s", self.orders, "#667786"),
             ("PARTS RECEIVING", "Receive ordered stock", self.receiving, "#687e80"),
             ("ITEM RELEASE / SALES", "Release items and record sales", self.sales, "#8a8069"),
-            ("CUSTOMER ORDERS", "Manage customer requests", self.customer_orders, "#777481"),
+
             ("CUSTOMERS", "Manage customer records", self.customers, "#697f87"),
             ("SUPPLIERS", "Manage supplier records", self.suppliers, "#707b85"),
             ("STOCK HISTORY", "Review inventory movements", self.history, "#667887"),
@@ -1451,7 +1454,7 @@ class PartsApp:
         except RuntimeError as err:
             messagebox.showerror("Remove Failed", str(err))
     def schedule_part_order_search(self, event=None):
-        pending = getattr(self, 'part_order_search_after', None)
+        pending = getattr(self, "part_order_search_after", None)
         if pending:
             try:
                 self.root.after_cancel(pending)
@@ -1464,97 +1467,121 @@ class PartsApp:
         if not widget:
             return
 
-        term = widget.get().strip()
+        term = widget.get().strip().casefold()
+        self._part_order_search_generation = getattr(
+            self, "_part_order_search_generation", 0
+        ) + 1
+        generation = self._part_order_search_generation
 
         try:
-            path = "/inventory"
-            if term:
-                from urllib.parse import urlencode
-                path += "?" + urlencode({"search": term})
+            if not widget.winfo_exists():
+                return
+        except tk.TclError:
+            return
 
-            result = api_request(
-                path,
-                token=self.api_token
-            )
+        rows = getattr(self, "_inventory_cache", [])
+        matches = []
 
-            rows = result.get("inventory", [])[:30]
+        for row in rows:
+            part_id = str(row.get("id", ""))
+            code = str(row.get("code", ""))
+            name = str(row.get("name", ""))
 
-            widget.configure(
-                values=[
-                    f"{row['id']} | {row['code']} | {row['name']}"
-                    for row in rows
-                ]
-            )
+            if (
+                not term
+                or term in part_id.casefold()
+                or term in code.casefold()
+                or term in name.casefold()
+            ):
+                matches.append(f"{part_id} | {code} | {name}")
+                if len(matches) >= 30:
+                    break
 
-            self.auto_post_combobox(widget)
+        if generation != self._part_order_search_generation:
+            return
 
-        except (RuntimeError, KeyError, TypeError) as err:
-            messagebox.showerror("Part Search Error", str(err))
+        try:
+            if widget.winfo_exists():
+                widget.configure(values=matches)
+                self.auto_post_combobox(widget)
+        except tk.TclError:
+            pass
+
     def schedule_supplier_name_search(self, event=None):
-        pending = getattr(self, 'supplier_name_search_after', None)
+        pending = getattr(self, "supplier_name_search_after", None)
         if pending:
             try:
                 self.root.after_cancel(pending)
             except tk.TclError:
                 pass
-        self.supplier_name_search_after = self.root.after(350, self.supplier_name_search)
+        self.supplier_name_search_after = self.root.after(
+            350, self.supplier_name_search
+        )
 
     def supplier_name_search(self, event=None):
         widget = self.order_fields.get("Supplier")
         if not widget:
             return
 
+        term = widget.get().strip().casefold()
+
+        self._supplier_name_search_generation = getattr(
+            self, "_supplier_name_search_generation", 0
+        ) + 1
+        generation = self._supplier_name_search_generation
+
         try:
-            term = widget.get().strip()
-            query = urllib.parse.urlencode({"search": term})
-            result = api_request(
-                f"/suppliers?{query}",
-                token=self.api_token
-            )
+            if not widget.winfo_exists():
+                return
+        except tk.TclError:
+            return
 
-            suppliers = result.get("suppliers", [])
-            widget.configure(
-                values=[item["supplier_name"] for item in suppliers]
-            )
-            self.auto_post_combobox(widget)
+        rows = getattr(self, "_supplier_cache", [])
+        matches = [
+            item.get("supplier_name", "")
+            for item in rows
+            if term in item.get("supplier_name", "").casefold()
+        ][:30]
 
-        except (RuntimeError, KeyError, TypeError) as err:
-            messagebox.showerror("Supplier Search Error", str(err))
+        if generation != self._supplier_name_search_generation:
+            return
+
+        try:
+            if widget.winfo_exists():
+                widget.configure(values=matches)
+                self.auto_post_combobox(widget)
+        except tk.TclError:
+            pass
 
     def fill_order_supplier(self, event=None):
         name = self.order_fields["Supplier"].get().strip()
-        if not getattr(self, "order_supplier_details", None): return
+        if not getattr(self, "order_supplier_details", None):
+            return
+
+        row = next(
+            (
+                item for item in getattr(self, "_supplier_cache", [])
+                if item.get("supplier_name", "").casefold() == name.casefold()
+            ),
+            {}
+        )
+
+        values = (
+            row.get("supplier_code", ""),
+            row.get("address", ""),
+            row.get("phone_number", "")
+        )
 
         try:
-            query = urllib.parse.urlencode({"search": name})
-            result = api_request(
-                f"/suppliers?{query}",
-                token=self.api_token
-            )
-
-            row = next(
-                (
-                    item for item in result.get("suppliers", [])
-                    if item.get("supplier_name", "").casefold() == name.casefold()
-                ),
-                {}
-            )
-
-            values = (
-                row.get("supplier_code", ""),
-                row.get("address", ""),
-                row.get("phone_number", "")
-            )
-
             for key, value in zip(("code", "address", "phone"), values):
                 entry = self.order_supplier_details[key]
                 entry.configure(state="normal")
                 entry.delete(0, "end")
                 entry.insert(0, value or "")
                 entry.configure(state="readonly")
-
-        except (RuntimeError, KeyError, TypeError) as err:
+        except (tk.TclError, KeyError, TypeError) as err:
             messagebox.showerror("Supplier Details Error", str(err))
+
     def build_orders(self):
         ttk.Label(self.orders, text="Parts Ordered", font=("Arial", 17, "bold")).pack(anchor="w")
         ttk.Label(self.orders, text="This screen shows each P.O. and its current status. Open a P.O. to view its items.").pack(anchor="w", pady=5)
@@ -1595,9 +1622,7 @@ class PartsApp:
             r, col = divmod(i, 2)
             ttk.Label(form, text="Part ID / Item Name" if label == "Part ID" else label).grid(row=r*2, column=col, sticky="w", padx=5)
             if label == "Supplier":
-                with connect() as c:
-                    supplier_rows = c.execute("SELECT supplier_name FROM suppliers ORDER BY supplier_name").fetchall()
-                e = ttk.Combobox(form, width=22, values=[x[0] for x in supplier_rows])
+                e = ttk.Combobox(form, width=22)
                 e.bind("<KeyRelease>", self.schedule_supplier_name_search)
                 e.bind("<<ComboboxSelected>>", self.fill_order_supplier)
                 e.bind("<FocusOut>", self.fill_order_supplier)
@@ -1618,18 +1643,85 @@ class PartsApp:
             if label == "Expected Date (YYYY-MM-DD)":
                 d=date.today(); year=d.year+(d.month//12); month=(d.month%12)+1
                 e.insert(0,date(year,month,min(d.day,calendar.monthrange(year,month)[1])).isoformat())
+        ttk.Label(form, text="Order Purpose").grid(row=8, column=0, sticky="w", padx=5)
+        self.order_type_combo = ttk.Combobox(form, width=22, state="readonly", values=["Replenishment", "Customer Order"])
+        self.order_type_combo.grid(row=9, column=0, padx=5, pady=4, sticky="ew")
+        self.order_type_combo.set("Replenishment")
+
+        ttk.Label(form, text="Customer (for Customer Order)").grid(row=8, column=1, sticky="w", padx=5)
+        self.order_customer_options = {}
+        self.order_customer_combo = ttk.Combobox(form, width=35, state="disabled", values=[])
+        self.order_customer_combo.grid(row=9, column=1, padx=5, pady=4, sticky="ew")
+        saved_customer_id = None
+
+        def apply_po_suppliers(result):
+            try:
+                if not win.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            if isinstance(result, Exception):
+                messagebox.showerror("Supplier List", f"Unable to load suppliers: {result}")
+                return
+            rows = result.get("suppliers", []) if isinstance(result, dict) else []
+            self._supplier_cache = rows
+            values = [item.get("supplier_name", "") for item in rows]
+            combo = self.order_fields.get("Supplier")
+            if combo and combo.winfo_exists():
+                combo.configure(values=values)
+
+        def apply_po_customers(result):
+            try:
+                if not win.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            if isinstance(result, Exception):
+                messagebox.showerror("Customer List", f"Unable to load registered customers: {result}")
+                return
+            rows = result.get("customers", []) if isinstance(result, dict) else []
+            self.order_customer_options = {}
+            values = []
+            for customer in rows:
+                display = f"{customer['id']} | {customer.get('customer_code') or ''} | {customer.get('customer_name') or ''}"
+                self.order_customer_options[display] = customer["id"]
+                values.append(display)
+            self.order_customer_combo.configure(values=values)
+            if saved_customer_id is not None:
+                for display, customer_value in self.order_customer_options.items():
+                    if customer_value == saved_customer_id:
+                        self.order_customer_combo.set(display)
+                        break
+
+
+        def toggle_order_customer(event=None):
+            if self.order_type_combo.get() == "Customer Order":
+                self.order_customer_combo.configure(state="readonly")
+            else:
+                self.order_customer_combo.set("")
+                self.order_customer_combo.configure(state="disabled")
+
+        self.order_type_combo.bind("<<ComboboxSelected>>", toggle_order_customer)
         for col in range(2): form.columnconfigure(col, weight=1)
         if po:
             with connect() as c:
-                saved = c.execute("SELECT supplier,order_date,expected_date FROM orders WHERE po=%s ORDER BY id LIMIT 1", (po,)).fetchone()
+                saved = c.execute("SELECT supplier,order_date,expected_date,COALESCE(order_type,'Replenishment'),customer_id FROM orders WHERE po=%s ORDER BY id LIMIT 1", (po,)).fetchone()
             if saved:
                 self.order_fields["Supplier"].set(saved[0] or "")
+                self.order_type_combo.set(saved[3] or "Replenishment")
+                self.order_customer_combo.set("")
+                if (saved[3] or "Replenishment") == "Customer Order":
+                    self.order_customer_combo.configure(state="readonly")
+                    saved_customer_id = saved[4]
+                else:
+                    self.order_customer_combo.configure(state="disabled")
                 for key, value in (("Order Date (YYYY-MM-DD)", saved[1]), ("Expected Date (YYYY-MM-DD)", saved[2])):
                     self.order_fields[key].delete(0, "end")
                     self.order_fields[key].insert(0, str(value or ""))
         actions=ttk.Frame(form)
-        actions.grid(row=8,column=0,columnspan=2,sticky="w",pady=5)
-        ttk.Button(actions,text="Add Item",command=self.add_order).pack(side="left",padx=4)
+        actions.grid(row=10,column=0,columnspan=2,sticky="w",pady=5)
+        self.po_add_item_button = ttk.Button(actions,text="Add Item",command=self.add_order)
+        self.po_add_item_button.pack(side="left",padx=4)
         ttk.Button(actions,text="Edit Order",command=self.load_order_for_edit).pack(side="left",padx=4)
         ttk.Button(actions,text="Remove Item",command=self.delete_order_item).pack(side="left",padx=4)
         self.order_supplier_details = {}
@@ -1655,7 +1747,39 @@ class PartsApp:
         ttk.Button(bottom,text="Cancel",command=self.cancel_po_item_entry).pack(side="right",padx=4)
         self.order_item_tree=self.make_tree(win,("id","part_code","part","qty","received","balance","cost","supplier","status"),("Order ID","Part Code","Part Name","Ordered","Received","Balance","Unit Cost","Supplier","Status"))
         win.protocol("WM_DELETE_WINDOW",self.cancel_po_window)
+
+        def apply_po_inventory(result):
+            try:
+                if not win.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+
+            if isinstance(result, Exception):
+                messagebox.showerror("Part List", f"Unable to load parts: {result}")
+                return
+
+            self._inventory_cache = (
+                result.get("inventory", [])
+                if isinstance(result, dict) else []
+            )
+            self.part_order_search()
+
+        if not getattr(self, "_inventory_cache", None):
+            self._run_po_async(
+                lambda: api_request("/inventory", token=self.api_token),
+                apply_po_inventory
+            )
+
         self._po_window_refresh()
+        self._run_po_async(
+            lambda: api_request("/suppliers", token=self.api_token),
+            apply_po_suppliers
+        )
+        self._run_po_async(
+            lambda: api_request("/orders/customers", token=self.api_token),
+            apply_po_customers
+        )
     def view_selected_po(self):
         sel=self.order_tree.selection()
         if not sel: messagebox.showwarning("Select P.O.","Select a P.O. number first."); return
@@ -1855,47 +1979,125 @@ class PartsApp:
             raise ValueError("Quantity must be greater than zero and unit cost must be valid and non-negative.")
         for key in ("Order Date (YYYY-MM-DD)","Expected Date (YYYY-MM-DD)"):
             if f[key]: datetime.strptime(f[key],"%Y-%m-%d")
-        with connect() as c:
-            if not c.execute("SELECT id FROM parts WHERE id=%s",(pid,)).fetchone():
-                raise ValueError("Part not found.")
-            supplier=c.execute("SELECT supplier_code,address,phone_number FROM suppliers WHERE LOWER(supplier_name) = LOWER(%s)",(f["Supplier"],)).fetchone()
-        if not supplier:
+        if not f.get("Supplier"):
             raise ValueError("Select a registered supplier.")
-        return f,pid,qty,unit_cost,supplier
+        order_type=self.order_type_combo.get().strip()
+        if order_type not in ("Replenishment","Customer Order"):
+            raise ValueError("Select an order purpose.")
+        customer_id=None
+        if order_type=="Customer Order":
+            selected=self.order_customer_combo.get().strip()
+            if not selected or selected not in self.order_customer_options:
+                raise ValueError("Select a registered customer for this Customer Order.")
+            customer_id=self.order_customer_options[selected]
+        return f,pid,qty,unit_cost,order_type,customer_id
+
     def add_order(self):
+        if getattr(self, "_po_item_saving", False):
+            return
         try:
-            f,pid,qty,unit_cost,supplier=self._order_form_values()
-            order_date_value=date.fromisoformat(f["Order Date (YYYY-MM-DD)"]).isoformat() if f["Order Date (YYYY-MM-DD)"] else date.today().isoformat()
-            expected_date_value=date.fromisoformat(f["Expected Date (YYYY-MM-DD)"]).isoformat() if f["Expected Date (YYYY-MM-DD)"] else None
-            with connect() as c:
-                existing=c.execute("SELECT confirmed,sent,supplier,order_date,expected_date FROM orders WHERE po=%s LIMIT 1",(f["PO Number"],)).fetchone()
-                if existing:
-                    if existing[1]: raise ValueError("This P.O. has already been sent and can no longer be edited.")
-                    if (existing[2] or "").casefold()!=f["Supplier"].casefold(): raise ValueError("All items in one P.O. must use the same supplier.")
-                    if existing[3] != order_date_value or existing[4] != expected_date_value:
-                        raise ValueError("All items in one P.O. must use the same order and expected dates.")
-                if self.editing_order_id is not None:
-                    old=c.execute("SELECT po,qty_received,sent FROM orders WHERE id=%s",(self.editing_order_id,)).fetchone()
-                    if not old: raise ValueError("Selected P.O. line no longer exists.")
-                    if old[2]: raise ValueError("Sent P.O.s cannot be edited.")
-                    if old[0]!=f["PO Number"]: raise ValueError("Changing the P.O. number is not allowed.")
-                    if qty<int(old[1]): raise ValueError("Ordered quantity cannot be lower than quantity already received.")
-                    c.execute("UPDATE orders SET part_id=%s,supplier=%s,supplier_code=%s,supplier_address=%s,supplier_phone=%s,qty_ordered=%s,unit_cost=%s,order_date=%s,expected_date=%s WHERE id=%s",
-                        (pid,f["Supplier"],supplier[0],supplier[1],supplier[2],qty,unit_cost,order_date_value,expected_date_value,self.editing_order_id))
-                    message="P.O. line updated."
-                    self.editing_order_id=None
+            f, pid, qty, unit_cost, order_type, customer_id = self._order_form_values()
+            order_date_value = date.fromisoformat(f["Order Date (YYYY-MM-DD)"]).isoformat() if f["Order Date (YYYY-MM-DD)"] else date.today().isoformat()
+            expected_date_value = date.fromisoformat(f["Expected Date (YYYY-MM-DD)"]).isoformat() if f["Expected Date (YYYY-MM-DD)"] else None
+            payload = {
+                "po": f["PO Number"],
+                "part_id": pid,
+                "supplier": f["Supplier"],
+                "qty_ordered": qty,
+                "unit_cost": unit_cost,
+                "order_date": order_date_value,
+                "expected_date": expected_date_value,
+                "order_type": order_type,
+                "customer_id": customer_id,
+            }
+            po = f["PO Number"]
+            editing_id = self.editing_order_id
+            token = self.api_token
+            win = self.po_window
+            self._po_item_saving = True
+            if hasattr(self, "po_add_item_button"):
+                self.po_add_item_button.configure(state="disabled")
+
+            def save_and_load():
+                if editing_id is not None:
+                    api_request(f"/orders/items/{editing_id}", method="PUT", payload=payload, token=token)
                 else:
-                    confirmed_value=existing[0] if existing else 0
-                    c.execute("INSERT INTO orders (po,part_id,supplier,supplier_code,supplier_address,supplier_phone,qty_ordered,unit_cost,order_date,expected_date,confirmed) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                        (f["PO Number"],pid,f["Supplier"],supplier[0],supplier[1],supplier[2],qty,unit_cost,order_date_value,expected_date_value,confirmed_value))
-                    message=f"Item added to P.O. {f['PO Number']}."
-            self.refresh_orders(); self.refresh_home(); self._po_window_refresh()
-            for key in ("Part ID","Quantity Ordered"):
-                self.order_fields[key].delete(0,"end")
-            self.order_fields["Unit Cost (PHP, VAT Inclusive)"].delete(0,"end")
-            self.order_fields["Unit Cost (PHP, VAT Inclusive)"].insert(0,"0")
-        except (ValueError,TypeError,psycopg.Error) as e:
-            messagebox.showerror("P.O. Item",str(e))
+                    api_request("/orders", method="POST", payload=payload, token=token)
+                with connect() as c:
+                    order_rows = c.execute("""
+                        SELECT o.po, COALESCE(MAX(o.supplier), ''), COUNT(*),
+                               SUM(o.qty_ordered), SUM(o.qty_received),
+                               SUM(o.qty_ordered-o.qty_received), MIN(o.order_date),
+                               MAX(o.expected_date),
+                               CASE WHEN MIN(o.confirmed)=0 THEN 'Unconfirmed Draft'
+                                    WHEN MAX(o.sent)=0 THEN 'Confirmed - Not Sent'
+                                    WHEN SUM(o.qty_received)=0 THEN 'Sent / Pending'
+                                    WHEN SUM(o.qty_received)<SUM(o.qty_ordered) THEN 'Partial'
+                                    ELSE 'Complete' END
+                        FROM orders o GROUP BY o.po ORDER BY MAX(o.id) DESC
+                    """).fetchall()
+                    item_rows = c.execute("""
+                        SELECT o.id, p.code, p.name, o.qty_ordered, o.qty_received,
+                               o.qty_ordered-o.qty_received, COALESCE(o.unit_cost,0),
+                               o.supplier,
+                               CASE WHEN o.confirmed=0 THEN 'Unconfirmed'
+                                    WHEN o.qty_received=0 THEN 'Confirmed / Pending'
+                                    WHEN o.qty_received<o.qty_ordered THEN 'Partial'
+                                    ELSE 'Complete' END
+                        FROM orders o JOIN parts p ON p.id=o.part_id
+                        WHERE o.po=%s ORDER BY o.id
+                    """, (po,)).fetchall()
+                return order_rows, item_rows
+
+            def save_finished(result):
+                self._po_item_saving = False
+                if hasattr(self, "po_add_item_button"):
+                    try:
+                        self.po_add_item_button.configure(state="normal")
+                    except tk.TclError:
+                        pass
+                if isinstance(result, Exception):
+                    try:
+                        if win is not None and win.winfo_exists():
+                            messagebox.showerror("P.O. Item", str(result), parent=win)
+                        else:
+                            messagebox.showerror("P.O. Item", str(result), parent=self.root)
+                    except tk.TclError:
+                        pass
+                    return
+                order_rows, item_rows = result
+                if editing_id is not None:
+                    self.editing_order_id = None
+                if hasattr(self, "order_tree") and self.order_tree.winfo_exists():
+                    self.clear_tree(self.order_tree)
+                    selected_status = self.po_status_filter.get() if hasattr(self, "po_status_filter") else "All"
+                    for row in order_rows:
+                        if selected_status == "All" or row[8] == selected_status:
+                            self.order_tree.insert("", "end", values=row)
+                try:
+                    if win is not None and win.winfo_exists():
+                        for key in ("Part ID", "Quantity Ordered"):
+                            self.order_fields[key].delete(0, "end")
+                        cost_field = self.order_fields["Unit Cost (PHP, VAT Inclusive)"]
+                        cost_field.delete(0, "end")
+                        cost_field.insert(0, "0")
+                        if self.order_item_tree is not None and self.order_item_tree.winfo_exists():
+                            self.clear_tree(self.order_item_tree)
+                            for row in item_rows:
+                                self.order_item_tree.insert("", "end", values=row)
+                except tk.TclError:
+                    pass
+                self.refresh_home()
+
+            self._run_po_async(save_and_load, save_finished)
+        except (ValueError, TypeError, RuntimeError, psycopg.Error) as e:
+            self._po_item_saving = False
+            if hasattr(self, "po_add_item_button"):
+                try:
+                    self.po_add_item_button.configure(state="normal")
+                except tk.TclError:
+                    pass
+            messagebox.showerror("P.O. Item", str(e))
     def _selected_order_id(self):
         tree = self.order_item_tree if self.order_item_tree is not None and self.order_item_tree.winfo_exists() else None
         sel=tree.selection() if tree is not None else ()
@@ -1908,15 +2110,25 @@ class PartsApp:
         try:
             oid=self._selected_order_id()
             with connect() as c:
-                row=c.execute("SELECT o.po,o.part_id,p.code,p.name,o.supplier,o.qty_ordered,o.unit_cost,o.order_date,o.expected_date,o.sent FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.id=%s",(oid,)).fetchone()
+                row=c.execute("SELECT o.po,o.part_id,p.code,p.name,o.supplier,o.qty_ordered,o.unit_cost,o.order_date,o.expected_date,o.sent,COALESCE(o.order_type,'Replenishment'),o.customer_id FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.id=%s",(oid,)).fetchone()
             if not row: raise ValueError("P.O. item not found.")
-            po,pid,code,name,supplier,qty,cost,od,ed,sent=row
+            po,pid,code,name,supplier,qty,cost,od,ed,sent,order_type,customer_id=row
             if sent: raise ValueError("Sent P.O.s cannot be edited.")
             vals={"PO Number":po,"Part ID":f"{pid} | {code} | {name}","Supplier":supplier,"Quantity Ordered":str(qty),"Unit Cost (PHP, VAT Inclusive)":str(float(cost or 0)),"Order Date (YYYY-MM-DD)":str(od or ""),"Expected Date (YYYY-MM-DD)":str(ed or "")}
             for k,v in vals.items():
                 self.order_fields[k].delete(0,"end")
                 self.order_fields[k].insert(0,v)
             self.fill_order_supplier()
+            self.order_type_combo.set(order_type or "Replenishment")
+            self.order_customer_combo.set("")
+            if (order_type or "Replenishment") == "Customer Order":
+                self.order_customer_combo.configure(state="readonly")
+                for display, customer_value in self.order_customer_options.items():
+                    if customer_value == customer_id:
+                        self.order_customer_combo.set(display)
+                        break
+            else:
+                self.order_customer_combo.configure(state="disabled")
             self.editing_order_id=oid
             messagebox.showinfo("Edit Order","The selected line is loaded. Change its details, then click Add Item to save the edit.")
         except (ValueError,TypeError) as e:
@@ -2121,7 +2333,8 @@ class PartsApp:
                     self.last_receipt_id = receipt_cur.fetchone()[0]
                     c.execute("UPDATE orders SET qty_received=qty_received+%s WHERE id=%s",(qty,oid))
                     c.execute("UPDATE parts SET stock=%s,cost=%s WHERE id=%s",(old_stock+qty,unit_cost or 0,pid))
-                    c.execute("INSERT INTO stock_movements (part_id,movement_type,quantity,reference,notes,movement_date,username) VALUES (%s,%s,%s,%s,%s,%s,%s)",(pid,"STOCK IN",qty,f"PO {po}","Purchase order receiving",date.today().isoformat(),self.current_username or ""))
+                    movement_cur = c.execute("INSERT INTO stock_movements (part_id,movement_type,quantity,reference,notes,movement_date,username,receipt_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",(pid,"STOCK IN",qty,f"PO {po}","Purchase order receiving",date.today().isoformat(),self.current_username or "",self.last_receipt_id))
+                    movement_cur.fetchone()
                     total_units+=qty
             self.refresh_receipts(); self.refresh_orders(); self.refresh_parts(); self.refresh_home(); self.refresh_history(); self.refresh_report_summary()
             self.load_receiving_po()
@@ -2160,7 +2373,8 @@ class PartsApp:
                 self.last_receipt_id=cur.fetchone()[0]
                 c.execute("UPDATE orders SET qty_received=qty_received+%s WHERE id=%s",(qty,oid))
                 c.execute("UPDATE parts SET stock=%s,cost=%s WHERE id=%s",(old_stock+qty,unit_cost or 0,pid))
-                c.execute("INSERT INTO stock_movements (part_id,movement_type,quantity,reference,notes,movement_date,username) VALUES (%s,%s,%s,%s,%s,%s,%s)",(pid,"STOCK IN",qty,f"PO {po}","Purchase order receiving",date.today().isoformat(),self.current_username or ""))
+                movement_cur=c.execute("INSERT INTO stock_movements (part_id,movement_type,quantity,reference,notes,movement_date,username,receipt_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",(pid,"STOCK IN",qty,f"PO {po}","Purchase order receiving",date.today().isoformat(),self.current_username or "",self.last_receipt_id))
+                movement_cur.fetchone()
             self.refresh_receipts(); self.refresh_orders(); self.refresh_parts(); self.refresh_home(); self.refresh_history(); self.refresh_report_summary()
             self.load_receiving_po()
             messagebox.showinfo("Receipt Saved",f"Received {qty} unit(s) for P.O. {po}. Cost was automatically taken from the P.O.")
@@ -2268,29 +2482,370 @@ class PartsApp:
             messagebox.showerror("Print Receipt", str(e))
 
     def view_receiving_po_details(self):
-        sel=self.receipt_tree.selection()
+        sel = self.receipt_tree.selection()
         if not sel:
-            messagebox.showwarning("Select P.O.","Select a P.O. first.")
+            messagebox.showwarning("Select P.O.", "Select a P.O. first.")
             return
-        po=self.receipt_tree.item(sel[0],"values")[0]
+        po = self.receipt_tree.item(sel[0], "values")[0]
+        self._open_receiving_po_details(po)
+
+    def _open_receiving_po_details(self, po):
         with connect() as c:
-            header=c.execute("SELECT MAX(supplier),MIN(order_date),(SELECT MAX(r.received_date) FROM receipts r JOIN orders ox ON ox.id=r.order_id WHERE ox.po=orders.po) FROM orders WHERE po=%s",(po,)).fetchone()
-            rows=c.execute("SELECT p.code,p.name,o.qty_ordered,o.qty_received,o.qty_ordered-o.qty_received,COALESCE(o.unit_cost,0) FROM orders o JOIN parts p ON p.id=o.part_id WHERE o.po=%s ORDER BY o.id",(po,)).fetchall()
-            history=c.execute("SELECT r.received_date,p.code,p.name,r.qty,r.unit_cost FROM receipts r JOIN orders o ON o.id=r.order_id JOIN parts p ON p.id=o.part_id WHERE o.po=%s ORDER BY r.id DESC",(po,)).fetchall()
-        win=tk.Toplevel(self.root)
+            header = c.execute(
+                "SELECT MAX(o.supplier), MIN(o.order_date), "
+                "(SELECT MAX(r.received_date) FROM receipts r "
+                "JOIN orders ox ON ox.id=r.order_id WHERE ox.po=%s) "
+                "FROM orders o WHERE o.po=%s", (po, po)
+            ).fetchone()
+            rows = c.execute(
+                "SELECT p.code,p.name,o.qty_ordered,o.qty_received,"
+                "o.qty_ordered-o.qty_received,COALESCE(o.unit_cost,0) "
+                "FROM orders o JOIN parts p ON p.id=o.part_id "
+                "WHERE o.po=%s ORDER BY o.id", (po,)
+            ).fetchall()
+            history = c.execute(
+                "SELECT r.id,COALESCE(r.invoice_number,''),r.received_date,"
+                "p.code,p.name,r.qty,r.unit_cost "
+                "FROM receipts r JOIN orders o ON o.id=r.order_id "
+                "JOIN parts p ON p.id=o.part_id "
+                "WHERE o.po=%s ORDER BY r.id DESC", (po,)
+            ).fetchall()
+
+        win = tk.Toplevel(self.root)
         win.title(f"P.O. {po} - Receiving Details")
-        self.fit_window(win, 1000, 650, 900, 560)
-        ttk.Label(win,text=f"P.O. {po}",font=("Arial",16,"bold")).pack(anchor="w",padx=12,pady=8)
-        ttk.Label(win,text=f"Supplier: {header[0] or '-'} | Order Date: {header[1] or '-'} | Received Date: {header[2] or 'Not received yet'}").pack(anchor="w",padx=12,pady=4)
-        ttk.Label(win,text="P.O. Items",font=("Arial",11,"bold")).pack(anchor="w",padx=12,pady=(8,2))
-        tree=self.make_tree(win,("code","part","ordered","received","remaining","cost"),("Part Code","Part Name","Ordered","Received","Remaining","Unit Cost"))
+        self.fit_window(win, 1120, 720, 920, 580)
+        ttk.Label(win, text=f"P.O. {po}", font=("Arial", 16, "bold")).pack(
+            anchor="w", padx=12, pady=8
+        )
+        ttk.Label(
+            win,
+            text=f"Supplier: {header[0] or '-'} | Order Date: {header[1] or '-'} "
+                 f"| Received Date: {header[2] or 'Not received yet'}"
+        ).pack(anchor="w", padx=12, pady=4)
+
+        ttk.Label(win, text="P.O. Items", font=("Arial", 11, "bold")).pack(
+            anchor="w", padx=12, pady=(8, 2)
+        )
+        tree = self.make_tree(
+            win, ("code", "part", "ordered", "received", "remaining", "cost"),
+            ("Part Code", "Part Name", "Ordered", "Received", "Remaining", "Unit Cost")
+        )
         for row in rows:
-            vals=list(row); vals[5]=f"PHP {float(vals[5] or 0):,.2f}"; tree.insert("","end",values=vals)
-        ttk.Label(win,text="Receiving History",font=("Arial",11,"bold")).pack(anchor="w",padx=12,pady=(10,2))
-        hist=self.make_tree(win,("date","code","part","qty","cost"),("Received Date","Part Code","Part Name","Qty Received","Unit Cost"))
+            vals = list(row)
+            vals[5] = f"PHP {float(vals[5] or 0):,.2f}"
+            tree.insert("", "end", values=vals)
+
+        ttk.Label(
+            win, text="Individual Receiving Records",
+            font=("Arial", 11, "bold")
+        ).pack(anchor="w", padx=12, pady=(10, 2))
+
+        hist = self.make_tree(
+            win,
+            ("id", "invoice", "date", "code", "part", "qty", "cost"),
+            ("Receipt ID", "Invoice Number", "Received Date", "Part Code",
+             "Part Name", "Qty Received", "Unit Cost")
+        )
         for row in history:
-            vals=list(row); vals[4]=f"PHP {float(vals[4] or 0):,.2f}"; hist.insert("","end",values=vals)
-        ttk.Button(win,text="Receive More from This P.O.",command=lambda:(win.destroy(),self.open_receive_po_window(po))).pack(anchor="w",padx=12,pady=10)
+            vals = list(row)
+            vals[6] = f"PHP {float(vals[6] or 0):,.2f}"
+            hist.insert("", "end", iid=str(row[0]), values=vals)
+
+        actions = ttk.Frame(win)
+        actions.pack(fill="x", padx=12, pady=8)
+
+        def selected_receipt():
+            chosen = hist.selection()
+            if not chosen:
+                messagebox.showwarning(
+                    "Select Receipt", "Select an individual receipt record first.",
+                    parent=win
+                )
+                return None
+            return int(chosen[0])
+
+        ttk.Button(
+            actions, text="View Receipt",
+            command=lambda: self.view_receipt_details(selected_receipt(), win)
+            if hist.selection() else messagebox.showwarning(
+                "Select Receipt", "Select an individual receipt record first.", parent=win
+            )
+        ).pack(side="left", padx=4)
+
+        ttk.Button(
+            actions, text="Edit Receipt",
+            command=lambda: self.edit_receipt(selected_receipt(), po, win)
+            if hist.selection() else messagebox.showwarning(
+                "Select Receipt", "Select an individual receipt record first.", parent=win
+            )
+        ).pack(side="left", padx=4)
+
+        ttk.Button(
+            actions, text="Delete Receipt",
+            command=lambda: self.delete_receipt(selected_receipt(), po, win)
+            if hist.selection() else messagebox.showwarning(
+                "Select Receipt", "Select an individual receipt record first.", parent=win
+            )
+        ).pack(side="left", padx=4)
+
+        ttk.Button(
+            actions, text="Receive More from This P.O.",
+            command=lambda: (win.destroy(), self.open_receive_po_window(po))
+        ).pack(side="right", padx=4)
+
+    def view_receipt_details(self, receipt_id, parent=None):
+        if receipt_id is None:
+            return
+        with connect() as c:
+            row = c.execute(
+                "SELECT r.id,COALESCE(r.invoice_number,''),r.received_date,"
+                "o.po,COALESCE(o.supplier,''),p.code,p.name,r.qty,r.unit_cost "
+                "FROM receipts r JOIN orders o ON o.id=r.order_id "
+                "JOIN parts p ON p.id=o.part_id WHERE r.id=%s",
+                (receipt_id,)
+            ).fetchone()
+        if not row:
+            messagebox.showerror("Receipt Not Found", "This receipt no longer exists.", parent=parent)
+            return
+        win = tk.Toplevel(parent or self.root)
+        win.title(f"Receipt #{row[0]} Details")
+        self.fit_window(win, 520, 390, 440, 340)
+        labels = (
+            ("Receipt ID", row[0]), ("Invoice Number", row[1] or "-"),
+            ("P.O. Number", row[3]), ("Supplier", row[4] or "-"),
+            ("Received Date", row[2]), ("Part Code", row[5]),
+            ("Part Name", row[6]), ("Quantity Received", row[7]),
+            ("Unit Cost", f"PHP {float(row[8] or 0):,.2f}")
+        )
+        box = ttk.Frame(win, padding=14)
+        box.pack(fill="both", expand=True)
+        for label, value in labels:
+            line = ttk.Frame(box)
+            line.pack(fill="x", pady=4)
+            ttk.Label(line, text=f"{label}:", width=20).pack(side="left")
+            ttk.Label(line, text=str(value)).pack(side="left")
+        ttk.Button(box, text="Close", command=win.destroy).pack(anchor="e", pady=10)
+
+    def edit_receipt(self, receipt_id, po, detail_win):
+        if not self._can_perform("manage_receipts"):
+            messagebox.showerror(
+                "Access Denied", "Your account is not authorized to edit receiving records.",
+                parent=detail_win
+            )
+            return
+        with connect() as c:
+            row = c.execute(
+                "SELECT r.id,r.order_id,r.qty,r.received_date,"
+                "COALESCE(r.unit_cost,0),COALESCE(r.invoice_number,''),"
+                "o.qty_ordered,o.qty_received,p.stock,p.id "
+                "FROM receipts r JOIN orders o ON o.id=r.order_id "
+                "JOIN parts p ON p.id=o.part_id WHERE r.id=%s AND o.po=%s",
+                (receipt_id, po)
+            ).fetchone()
+        if not row:
+            messagebox.showerror("Receipt Not Found", "This receipt no longer exists.", parent=detail_win)
+            return
+
+        win = tk.Toplevel(detail_win)
+        win.title(f"Edit Receipt #{receipt_id}")
+        self.fit_window(win, 480, 390, 420, 340)
+        fields = {}
+        form = ttk.Frame(win, padding=14)
+        form.pack(fill="both", expand=True)
+        values = (
+            ("Received Date (YYYY-MM-DD)", str(row[3])),
+            ("Invoice Number", str(row[5] or "")),
+            ("Quantity Received", str(row[2])),
+            ("Unit Cost (PHP)", str(row[4]))
+        )
+        for i, (label, value) in enumerate(values):
+            ttk.Label(form, text=label).grid(row=i, column=0, sticky="w", pady=7)
+            entry = ttk.Entry(form, width=30)
+            entry.grid(row=i, column=1, sticky="ew", padx=6, pady=7)
+            entry.insert(0, value)
+            fields[label] = entry
+        form.columnconfigure(1, weight=1)
+
+        def save():
+            try:
+                new_date = fields["Received Date (YYYY-MM-DD)"].get().strip()
+                date.fromisoformat(new_date)
+                invoice = fields["Invoice Number"].get().strip()
+                new_qty = int(fields["Quantity Received"].get().strip())
+                new_cost = float(fields["Unit Cost (PHP)"].get().strip())
+                if not invoice:
+                    raise ValueError("Invoice Number is required.")
+                if new_qty <= 0:
+                    raise ValueError("Quantity must be greater than zero.")
+                if new_cost < 0:
+                    raise ValueError("Unit cost cannot be negative.")
+
+                with connect() as c:
+                    current = c.execute(
+                        "SELECT r.order_id,r.qty,r.received_date,r.unit_cost,"
+                        "o.qty_ordered,o.qty_received,p.stock,p.id "
+                        "FROM receipts r JOIN orders o ON o.id=r.order_id "
+                        "JOIN parts p ON p.id=o.part_id "
+                        "WHERE r.id=%s AND o.po=%s FOR UPDATE OF r,o,p",
+                        (receipt_id, po)
+                    ).fetchone()
+                    if not current:
+                        raise ValueError("Receipt was not found.")
+                    oid, old_qty, old_date, old_cost, ordered, received, stock, pid = current
+
+                    movements = c.execute(
+                        "SELECT id FROM stock_movements WHERE receipt_id=%s FOR UPDATE",
+                        (receipt_id,)
+                    ).fetchall()
+                    if len(movements) != 1:
+                        raise ValueError(
+                            "This receipt does not have exactly one linked Stock Movement. "
+                            "No changes were made."
+                        )
+
+                    other_received = received - old_qty
+                    if other_received + new_qty > ordered:
+                        raise ValueError("The edited quantity would exceed the P.O. ordered quantity.")
+                    if other_received + new_qty < 0:
+                        raise ValueError("The P.O. received balance would become invalid.")
+
+                    delta = new_qty - old_qty
+                    if stock + delta < 0:
+                        raise ValueError(
+                            "There is not enough current stock to reduce this receipt by that amount."
+                        )
+
+                    c.execute(
+                        "UPDATE receipts SET qty=%s,received_date=%s,unit_cost=%s,invoice_number=%s "
+                        "WHERE id=%s",
+                        (new_qty, new_date, new_cost, invoice, receipt_id)
+                    )
+                    c.execute(
+                        "UPDATE orders SET qty_received=%s WHERE id=%s",
+                        (other_received + new_qty, oid)
+                    )
+                    c.execute(
+                        "UPDATE parts SET stock=stock+%s WHERE id=%s",
+                        (delta, pid)
+                    )
+                    c.execute(
+                        "UPDATE stock_movements SET quantity=%s,movement_date=%s "
+                        "WHERE receipt_id=%s",
+                        (new_qty, new_date, receipt_id)
+                    )
+
+                    latest = c.execute(
+                        "SELECT MAX(r.id) FROM receipts r JOIN orders o ON o.id=r.order_id "
+                        "WHERE o.part_id=%s", (pid,)
+                    ).fetchone()[0]
+                    if latest == receipt_id:
+                        c.execute(
+                            "UPDATE parts SET cost=%s WHERE id=%s AND cost=%s",
+                            (new_cost, pid, old_cost)
+                        )
+
+                win.destroy()
+                detail_win.destroy()
+                self.refresh_receipts()
+                self.refresh_orders()
+                self.refresh_parts()
+                self.refresh_home()
+                self.refresh_history()
+                self.refresh_report_summary()
+                self._open_receiving_po_details(po)
+                messagebox.showinfo("Receipt Updated", f"Receipt #{receipt_id} was updated successfully.")
+            except (ValueError, TypeError, psycopg.Error) as err:
+                messagebox.showerror("Cannot Update Receipt", str(err), parent=win)
+
+        buttons = ttk.Frame(form)
+        buttons.grid(row=5, column=0, columnspan=2, sticky="e", pady=12)
+        ttk.Button(buttons, text="Save Changes", command=save).pack(side="left", padx=4)
+        ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="left", padx=4)
+
+    def delete_receipt(self, receipt_id, po, detail_win):
+        if not self._can_perform("manage_receipts"):
+            messagebox.showerror(
+                "Access Denied", "Your account is not authorized to delete receiving records.",
+                parent=detail_win
+            )
+            return
+        if not messagebox.askyesno(
+            "Confirm Receipt Deletion",
+            f"Delete receipt #{receipt_id}?\n\n"
+            "Its quantity will be deducted from current stock and from the P.O. received total. "
+            "This action cannot be undone.",
+            parent=detail_win
+        ):
+            return
+        try:
+            with connect() as c:
+                row = c.execute(
+                    "SELECT r.order_id,r.qty,r.unit_cost,o.qty_received,p.stock,"
+                    "p.id,o.po FROM receipts r JOIN orders o ON o.id=r.order_id "
+                    "JOIN parts p ON p.id=o.part_id WHERE r.id=%s AND o.po=%s "
+                    "FOR UPDATE OF r,o,p",
+                    (receipt_id, po)
+                ).fetchone()
+                if not row:
+                    raise ValueError("Receipt was not found.")
+                oid, qty, old_cost, received, stock, pid, row_po = row
+
+                movements = c.execute(
+                    "SELECT id FROM stock_movements WHERE receipt_id=%s FOR UPDATE",
+                    (receipt_id,)
+                ).fetchall()
+                if len(movements) != 1:
+                    raise ValueError(
+                        "This receipt does not have exactly one linked Stock Movement. "
+                        "No changes were made."
+                    )
+                if received < qty:
+                    raise ValueError("The P.O. received balance is inconsistent. Deletion was stopped.")
+                if stock < qty:
+                    raise ValueError(
+                        "Current stock is lower than this receipt quantity. "
+                        "Deletion was stopped to prevent negative inventory."
+                    )
+
+                latest = c.execute(
+                    "SELECT MAX(r.id) FROM receipts r JOIN orders o ON o.id=r.order_id "
+                    "WHERE o.part_id=%s", (pid,)
+                ).fetchone()[0]
+                previous_cost = None
+                if latest == receipt_id:
+                    previous_cost = c.execute(
+                        "SELECT r.unit_cost FROM receipts r JOIN orders o ON o.id=r.order_id "
+                        "WHERE o.part_id=%s AND r.id<>%s ORDER BY r.id DESC LIMIT 1",
+                        (pid, receipt_id)
+                    ).fetchone()
+
+                c.execute("DELETE FROM stock_movements WHERE receipt_id=%s", (receipt_id,))
+                c.execute("DELETE FROM receipts WHERE id=%s", (receipt_id,))
+                c.execute(
+                    "UPDATE orders SET qty_received=qty_received-%s WHERE id=%s",
+                    (qty, oid)
+                )
+                c.execute(
+                    "UPDATE parts SET stock=stock-%s WHERE id=%s",
+                    (qty, pid)
+                )
+                if latest == receipt_id and previous_cost:
+                    c.execute(
+                        "UPDATE parts SET cost=%s WHERE id=%s AND cost=%s",
+                        (previous_cost[0], pid, old_cost)
+                    )
+
+            detail_win.destroy()
+            self.refresh_receipts()
+            self.refresh_orders()
+            self.refresh_parts()
+            self.refresh_home()
+            self.refresh_history()
+            self.refresh_report_summary()
+            self._open_receiving_po_details(po)
+            messagebox.showinfo("Receipt Deleted", f"Receipt #{receipt_id} was deleted successfully.")
+        except (ValueError, TypeError, psycopg.Error) as err:
+            messagebox.showerror("Cannot Delete Receipt", str(err), parent=detail_win)
 
     def refresh_receipts(self):
         if not hasattr(self,"receipt_tree"):
@@ -2869,6 +3424,33 @@ class PartsApp:
         try:
             if self.root.winfo_exists():
                 self.root.after(50, self._process_sale_async_queue)
+        except tk.TclError:
+            pass
+
+    def _run_po_async(self, work, callback):
+        def worker():
+            try:
+                result = work()
+            except Exception as err:
+                result = err
+            self._po_async_queue.put((callback, result))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _process_po_async_queue(self):
+        try:
+            while True:
+                callback, result = self._po_async_queue.get_nowait()
+                try:
+                    callback(result)
+                except Exception as err:
+                    messagebox.showerror("Purchase Order", str(err))
+        except queue.Empty:
+            pass
+
+        try:
+            if self.root.winfo_exists():
+                self.root.after(50, self._process_po_async_queue)
         except tk.TclError:
             pass
 
@@ -3815,18 +4397,43 @@ class PartsApp:
     def refresh_suppliers(self):
         if not hasattr(self, "supplier_tree"):
             return
-        self.clear_tree(self.supplier_tree)
 
-        with connect() as c:
-            rows = c.execute("""
-                SELECT id, supplier_code, supplier_name,
-                       address, phone_number
-                FROM suppliers
-                ORDER BY supplier_name
-            """).fetchall()
+        tree = self.supplier_tree
+        if getattr(self, "_supplier_refreshing", False):
+            return
 
-        for row in rows:
-            self.supplier_tree.insert("", "end", values=row)
+        self._supplier_refreshing = True
+
+        def load_rows():
+            try:
+                with connect() as c:
+                    return c.execute("""
+                        SELECT id, supplier_code, supplier_name,
+                               address, phone_number
+                        FROM suppliers
+                        ORDER BY supplier_name
+                    """).fetchall()
+            except Exception as err:
+                return err
+
+        def apply_rows(result):
+            self._supplier_refreshing = False
+            try:
+                if not tree.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+
+            if isinstance(result, Exception):
+                messagebox.showerror("Supplier List Error", str(result))
+                return
+
+            self.clear_tree(tree)
+            for row in result:
+                tree.insert("", "end", values=row)
+
+        self._run_po_async(load_rows, apply_rows)
+
     def build_history(self):
 
         ttk.Label(self.history, text="Stock Movement History",
@@ -3834,64 +4441,130 @@ class PartsApp:
         ttk.Label(self.history,
                   text="Records stock received through purchase orders and items released through sales."
                   ).pack(anchor="w", pady=5)
+        history_actions = ttk.Frame(self.history)
+        history_actions.pack(fill="x", pady=8)
+
+        ttk.Button(
+            history_actions, text="Print / Preview History",
+            command=lambda: self.preview_report("history")
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            history_actions, text="Export History (CSV)",
+            command=lambda: self.export_report("history")
+        ).pack(side="left", padx=5)
+
         self.history_tree = self.make_tree(
             self.history,
             ("id", "date", "code", "part", "type", "qty", "reference", "username"),
             ("ID", "Date", "Part Code", "Part Name", "Movement", "Quantity", "Reference", "User")
         )
-        self.history_tree.bind("<Double-1>", self.view_stock_history_details)
+        self.history_tree.bind(
+            "<Double-1>",
+            lambda event: self.root.after_idle(self.view_stock_history_details, event)
+        )
         self.refresh_history()
 
     def view_stock_history_details(self, event=None):
         selected = self.history_tree.selection()
-        if not selected: return
+        if not selected:
+            return
+
         movement_id = int(self.history_tree.item(selected[0], "values")[0])
-        with connect() as c:
-            row = c.execute("""
-                SELECT m.id,m.movement_date,p.code,p.name,m.movement_type,m.quantity,
-                       COALESCE(m.reference,''),COALESCE(NULLIF(m.username,''),'Unknown'),
-                       COALESCE((SELECT o.supplier FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
-                       COALESCE((SELECT o.supplier_code FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
-                       COALESCE((SELECT o.supplier_address FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
-                       COALESCE((SELECT o.supplier_phone FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
-                       COALESCE((SELECT o.order_date::text FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
-                       COALESCE((SELECT o.expected_date::text FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
-                       COALESCE((SELECT r.id FROM receipts r JOIN orders o ON o.id=r.order_id WHERE m.reference='PO '||o.po AND o.part_id=m.part_id AND r.qty=m.quantity AND r.received_date=m.movement_date ORDER BY r.id DESC LIMIT 1),0),
-                       COALESCE((SELECT r.unit_cost FROM receipts r JOIN orders o ON o.id=r.order_id WHERE m.reference='PO '||o.po AND o.part_id=m.part_id AND r.qty=m.quantity AND r.received_date=m.movement_date ORDER BY r.id DESC LIMIT 1),0),
-                       COALESCE((SELECT s.id FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),0),
-                       COALESCE((SELECT s.customer_name FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
-                       COALESCE((SELECT s.customer_code FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
-                       COALESCE((SELECT s.customer_address FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
-                       COALESCE((SELECT s.contact_number FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
-                       COALESCE((SELECT s.unit_price FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),0),
-                       COALESCE((SELECT s.total FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),0)
-                FROM stock_movements m JOIN parts p ON p.id=m.part_id WHERE m.id=%s
-            """, (movement_id,)).fetchone()
-        if not row: return
-        labels = ["History ID","Movement Date","Part Code","Part Name","Movement Type","Quantity","Reference","User","Supplier","Supplier Code","Supplier Address","Supplier Phone","P.O. Order Date","P.O. Expected Date","Receipt ID","Receiving Unit Cost (VAT Inclusive)","Sale ID","Customer","Customer Code","Customer Address","Customer Contact","Sales Unit Price","Sales Total"]
-        win = tk.Toplevel(self.root); win.title(f"Stock History Details - #{movement_id}"); self.fit_window(win, 760, 720, 680, 560)
-        ttk.Label(win,text="Stock Movement Details",font=("Arial",16,"bold")).pack(anchor="w",padx=12,pady=10)
-        body=ttk.Frame(win,padding=12); body.pack(fill="both",expand=True)
-        for i,(label,value) in enumerate(zip(labels,row)):
-            ttk.Label(body,text=label,font=("Arial",10,"bold")).grid(row=i,column=0,sticky="nw",padx=6,pady=5)
-            ttk.Label(body,text=str(value if value not in (None,"") else "-"),wraplength=470).grid(row=i,column=1,sticky="nw",padx=6,pady=5)
-        body.columnconfigure(1,weight=1)
-        ttk.Button(win,text="Close",command=win.destroy).pack(pady=10)
+
+        def load_row():
+            try:
+                with connect() as c:
+                    row = c.execute("""
+                        SELECT m.id,m.movement_date,p.code,p.name,m.movement_type,m.quantity,
+                               COALESCE(m.reference,''),COALESCE(NULLIF(m.username,''),'Unknown'),
+                               COALESCE((SELECT o.supplier FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+                               COALESCE((SELECT o.supplier_code FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+                               COALESCE((SELECT o.supplier_address FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+                               COALESCE((SELECT o.supplier_phone FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+                               COALESCE((SELECT o.order_date::text FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+                               COALESCE((SELECT o.expected_date::text FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
+                               COALESCE(m.receipt_id,0),
+                               COALESCE((SELECT r.unit_cost FROM receipts r WHERE r.id=m.receipt_id),0),
+                               COALESCE((SELECT s.id FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),0),
+                               COALESCE((SELECT s.customer_name FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
+                               COALESCE((SELECT s.customer_code FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
+                               COALESCE((SELECT s.customer_address FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
+                               COALESCE((SELECT s.contact_number FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
+                               COALESCE((SELECT s.unit_price FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),0),
+                               COALESCE((SELECT s.total FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),0)
+                        FROM stock_movements m JOIN parts p ON p.id=m.part_id WHERE m.id=%s
+                    """, (movement_id,)).fetchone()
+            except Exception as err:
+                return err
+
+        def apply_row(row):
+            if isinstance(row, Exception):
+                messagebox.showerror("Stock History Error", str(row))
+                return
+            if not row:
+                return
+
+            labels = ["History ID","Movement Date","Part Code","Part Name","Movement Type","Quantity","Reference","User","Supplier","Supplier Code","Supplier Address","Supplier Phone","P.O. Order Date","P.O. Expected Date","Receipt ID","Receiving Unit Cost (VAT Inclusive)","Sale ID","Customer","Customer Code","Customer Address","Customer Contact","Sales Unit Price","Sales Total"]
+
+            win = tk.Toplevel(self.root)
+            win.title(f"Stock History Details - #{movement_id}")
+            self.fit_window(win, 760, 720, 680, 560)
+
+            ttk.Label(win,text="Stock Movement Details",font=("Arial",16,"bold")).pack(anchor="w",padx=12,pady=10)
+            body = ttk.Frame(win,padding=12)
+            body.pack(fill="both",expand=True)
+
+            for i,(label,value) in enumerate(zip(labels,row)):
+                ttk.Label(body,text=label,font=("Arial",10,"bold")).grid(row=i,column=0,sticky="nw",padx=6,pady=5)
+                ttk.Label(body,text=str(value if value not in (None,"") else "-"),wraplength=470).grid(row=i,column=1,sticky="nw",padx=6,pady=5)
+
+            body.columnconfigure(1,weight=1)
+            ttk.Button(win,text="Close",command=win.destroy).pack(pady=10)
+
+        self._run_po_async(load_row, apply_row)
 
     def refresh_history(self):
         if not hasattr(self, "history_tree"):
             return
-        self.clear_tree(self.history_tree)
-        with connect() as c:
-            rows = c.execute("""
-                SELECT m.id,m.movement_date,p.code,p.name,m.movement_type,
-                       m.quantity,m.reference,COALESCE(NULLIF(m.username,''),'Unknown')
-                FROM stock_movements m
-                JOIN parts p ON p.id=m.part_id
-                ORDER BY m.id DESC
-            """).fetchall()
-        for row in rows:
-            self.history_tree.insert("", "end", values=row)
+
+        tree = self.history_tree
+        if getattr(self, "_history_refreshing", False):
+            return
+
+        self._history_refreshing = True
+
+        def load_rows():
+            try:
+                with connect() as c:
+                    return c.execute("""
+                        SELECT m.id,m.movement_date,p.code,p.name,m.movement_type,
+                               m.quantity,m.reference,
+                               COALESCE(NULLIF(m.username,''),'Unknown')
+                        FROM stock_movements m
+                        JOIN parts p ON p.id=m.part_id
+                        ORDER BY m.id DESC
+                    """).fetchall()
+            except Exception as err:
+                return err
+
+        def apply_rows(result):
+            self._history_refreshing = False
+            try:
+                if not tree.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+
+            if isinstance(result, Exception):
+                messagebox.showerror("Stock History Error", str(result))
+                return
+
+            self.clear_tree(tree)
+            for row in result:
+                tree.insert("", "end", values=row)
+
+        self._run_po_async(load_rows, apply_rows)
 
     def _require_admin(self):
         username = getattr(self, "current_username", None)
@@ -4604,8 +5277,8 @@ class PartsApp:
                                   COALESCE((SELECT o.supplier_phone FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
                                   COALESCE((SELECT o.order_date::text FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
                                   COALESCE((SELECT o.expected_date::text FROM orders o WHERE m.reference='PO '||o.po AND o.part_id=m.part_id ORDER BY o.id DESC LIMIT 1),''),
-                                  COALESCE((SELECT r.id FROM receipts r JOIN orders o ON o.id=r.order_id WHERE m.reference='PO '||o.po AND o.part_id=m.part_id AND r.qty=m.quantity AND r.received_date=m.movement_date ORDER BY r.id DESC LIMIT 1),0),
-                                  COALESCE((SELECT r.unit_cost FROM receipts r JOIN orders o ON o.id=r.order_id WHERE m.reference='PO '||o.po AND o.part_id=m.part_id AND r.qty=m.quantity AND r.received_date=m.movement_date ORDER BY r.id DESC LIMIT 1),0),
+                                  COALESCE(m.receipt_id,0),
+                                  COALESCE((SELECT r.unit_cost FROM receipts r WHERE r.id=m.receipt_id),0),
                                   COALESCE((SELECT s.id FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),0),
                                   COALESCE((SELECT s.customer_name FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
                                   COALESCE((SELECT s.customer_code FROM sales s WHERE m.reference='SALE '||s.id LIMIT 1),''),
