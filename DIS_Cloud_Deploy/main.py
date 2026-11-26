@@ -293,45 +293,6 @@ def get_inventory_categories(
             detail="Could not retrieve inventory categories."
         )
 
-# TEMPORARY AUTHORIZATION TEST ENDPOINTS
-# ---------------------------------------------------------
-
-@app.get("/test/authorization/inventory")
-def test_inventory_permission(
-    user: dict = Depends(require_permission("inventory"))
-):
-    return {
-        "authorized": True,
-        "username": user["username"],
-        "permission": "inventory"
-    }
-
-
-@app.get("/test/authorization/admin")
-def test_administrator_access(
-    user: dict = Depends(require_administrator)
-):
-    return {
-        "authorized": True,
-        "username": user["username"],
-        "role": user["role"]
-    }
-
-
-@app.get("/test/authorization/orders")
-def test_orders_permission(
-    user: dict = Depends(require_permission("orders"))
-):
-    return {
-        "authorized": True,
-        "username": user["username"],
-        "permission": "orders"
-    }
-
-
-# ---------------------------------------------------------
-# ---------------------------------------------------------
-# ---------------------------------------------------------
 # INVENTORY - CREATE
 # Requires: inventory permission
 # ---------------------------------------------------------
