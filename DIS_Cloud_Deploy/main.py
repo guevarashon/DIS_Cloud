@@ -27,7 +27,7 @@ def validate_existing_database_schema():
             "id", "po", "part_id", "supplier", "qty_ordered",
             "qty_received", "order_date", "expected_date", "status",
             "supplier_code", "supplier_address", "supplier_phone",
-            "confirmed", "sent", "unit_cost"
+            "confirmed", "sent", "unit_cost", "order_type", "customer_id", "customer_code", "customer_name"
         },
         "receipts": {"id", "order_id", "qty", "received_date", "unit_cost"},
         "stock_movements": {
@@ -110,6 +110,8 @@ class AddOrderRequest(BaseModel):
     unit_cost: float = Field(ge=0, allow_inf_nan=False)
     order_date: date | None = None
     expected_date: date | None = None
+    order_type: str = Field(default="Replenishment", pattern="^(Replenishment|Customer Order)$")
+    customer_id: int | None = Field(default=None, gt=0)
 
 
 class ReceiveLine(BaseModel):
@@ -765,6 +767,38 @@ def list_orders(
         raise HTTPException(
             status_code=503,
             detail="Purchase Orders service is unavailable."
+        )
+
+
+@app.get("/orders/customers")
+def get_order_customers(
+    user: dict = Depends(require_permission("orders"))
+):
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, customer_code, customer_name
+                FROM customers
+                ORDER BY customer_name
+                """
+            ).fetchall()
+
+        return {
+            "customers": [
+                {
+                    "id": row[0],
+                    "customer_code": row[1] or "",
+                    "customer_name": row[2] or ""
+                }
+                for row in rows
+            ]
+        }
+
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to load customers for Purchase Orders."
         )
 
 
@@ -2253,17 +2287,13 @@ def add_order(
 
     try:
         with get_connection() as conn:
-
             part = conn.execute(
                 "SELECT id FROM parts WHERE id = %s",
                 (request.part_id,)
             ).fetchone()
 
             if not part:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Part not found."
-                )
+                raise HTTPException(status_code=404, detail="Part not found.")
 
             supplier = conn.execute(
                 """
@@ -2275,14 +2305,39 @@ def add_order(
             ).fetchone()
 
             if not supplier:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Select a registered supplier."
-                )
+                raise HTTPException(status_code=400, detail="Select a registered supplier.")
+
+            order_type = request.order_type
+            customer_id = request.customer_id
+            customer_code = ""
+            customer_name = ""
+
+            if order_type == "Customer Order":
+                if not customer_id:
+                    raise HTTPException(status_code=400, detail="Select a customer for this Customer Order.")
+
+                customer = conn.execute(
+                    """
+                    SELECT id, customer_code, customer_name
+                    FROM customers
+                    WHERE id = %s
+                    """,
+                    (customer_id,)
+                ).fetchone()
+
+                if not customer:
+                    raise HTTPException(status_code=404, detail="Selected customer was not found.")
+
+                customer_id = customer[0]
+                customer_code = customer[1] or ""
+                customer_name = customer[2] or ""
+            elif customer_id is not None:
+                raise HTTPException(status_code=400, detail="Replenishment orders cannot have a customer.")
 
             existing = conn.execute(
                 """
-                SELECT confirmed, sent, supplier, order_date, expected_date
+                SELECT confirmed, sent, supplier, order_date, expected_date,
+                       COALESCE(order_type, 'Replenishment'), customer_id
                 FROM orders
                 WHERE po = %s
                 LIMIT 1
@@ -2312,8 +2367,19 @@ def add_order(
                         detail="All items in one P.O. must use the same order and expected dates."
                     )
 
-                confirmed_value = existing[0]
+                if (existing[5] or "Replenishment") != order_type:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="All items in one P.O. must have the same order purpose."
+                    )
 
+                if existing[6] != customer_id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="All items in one P.O. must use the same customer."
+                    )
+
+                confirmed_value = existing[0]
             else:
                 confirmed_value = 0
 
@@ -2330,12 +2396,17 @@ def add_order(
                     unit_cost,
                     order_date,
                     expected_date,
+                    order_type,
+                    customer_id,
+                    customer_code,
+                    customer_name,
                     confirmed,
                     sent
                 )
                 VALUES (
                     %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, 0
+                    %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, 0
                 )
                 RETURNING id
                 """,
@@ -2350,6 +2421,10 @@ def add_order(
                     request.unit_cost,
                     order_date_value,
                     expected_date_value,
+                    order_type,
+                    customer_id,
+                    customer_code,
+                    customer_name,
                     confirmed_value
                 )
             )
@@ -2371,6 +2446,107 @@ def add_order(
             detail="Unable to add the Purchase Order item."
         )
 
+
+@app.put("/orders/items/{order_id}")
+def update_order_item(
+    order_id: int,
+    request: AddOrderRequest,
+    user: dict = Depends(require_permission("orders"))
+):
+    try:
+        with get_connection() as conn:
+            old = conn.execute(
+                "SELECT po, qty_received, sent FROM orders WHERE id = %s",
+                (order_id,)
+            ).fetchone()
+
+            if not old:
+                raise HTTPException(status_code=404, detail="P.O. item not found.")
+            if old[2]:
+                raise HTTPException(status_code=409, detail="Sent P.O.s cannot be edited.")
+            if request.po.strip() != old[0]:
+                raise HTTPException(status_code=400, detail="Changing the P.O. number is not allowed.")
+            if request.qty_ordered < int(old[1] or 0):
+                raise HTTPException(status_code=400, detail="Ordered quantity cannot be lower than quantity already received.")
+
+            supplier = conn.execute(
+                """
+                SELECT supplier_name, supplier_code, address, phone_number
+                FROM suppliers WHERE LOWER(supplier_name) = LOWER(%s)
+                """,
+                (request.supplier.strip(),)
+            ).fetchone()
+            if not supplier:
+                raise HTTPException(status_code=400, detail="Select a registered supplier.")
+
+            if not conn.execute("SELECT id FROM parts WHERE id = %s", (request.part_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Part not found.")
+
+            customer_id = request.customer_id
+            customer_code = ""
+            customer_name = ""
+            if request.order_type == "Customer Order":
+                if not customer_id:
+                    raise HTTPException(status_code=400, detail="Select a customer for this Customer Order.")
+                customer = conn.execute(
+                    "SELECT id, customer_code, customer_name FROM customers WHERE id = %s",
+                    (customer_id,)
+                ).fetchone()
+                if not customer:
+                    raise HTTPException(status_code=404, detail="Selected customer was not found.")
+                customer_id, customer_code, customer_name = customer[0], customer[1] or "", customer[2] or ""
+            elif customer_id is not None:
+                raise HTTPException(status_code=400, detail="Replenishment orders cannot have a customer.")
+
+            order_date_value = request.order_date.isoformat() if request.order_date else date.today().isoformat()
+            expected_date_value = request.expected_date.isoformat() if request.expected_date else None
+
+            other = conn.execute(
+                """
+                SELECT supplier, order_date, expected_date,
+                       COALESCE(order_type, 'Replenishment'), customer_id
+                FROM orders WHERE po = %s AND id <> %s LIMIT 1
+                """,
+                (old[0], order_id)
+            ).fetchone()
+
+            if other:
+                if (other[0] or "").casefold() != supplier[0].casefold():
+                    raise HTTPException(status_code=400, detail="All items in one P.O. must use the same supplier.")
+                if other[1] != order_date_value or other[2] != expected_date_value:
+                    raise HTTPException(status_code=400, detail="All items in one P.O. must use the same order and expected dates.")
+                if (other[3] or "Replenishment") != request.order_type:
+                    raise HTTPException(status_code=400, detail="All items in one P.O. must have the same order purpose.")
+                if other[4] != customer_id:
+                    raise HTTPException(status_code=400, detail="All items in one P.O. must use the same customer.")
+
+            conn.execute(
+                """
+                UPDATE orders SET
+                    part_id = %s, supplier = %s, supplier_code = %s,
+                    supplier_address = %s, supplier_phone = %s,
+                    qty_ordered = %s, unit_cost = %s,
+                    order_date = %s, expected_date = %s,
+                    order_type = %s, customer_id = %s,
+                    customer_code = %s, customer_name = %s
+                WHERE id = %s
+                """,
+                (
+                    request.part_id, supplier[0], supplier[1] or "",
+                    supplier[2] or "", supplier[3] or "",
+                    request.qty_ordered, request.unit_cost,
+                    order_date_value, expected_date_value,
+                    request.order_type, customer_id, customer_code,
+                    customer_name, order_id
+                )
+            )
+
+        return {"message": "Purchase Order item updated successfully.", "order_id": order_id, "po": old[0]}
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Unable to update the Purchase Order item.")
 @app.get("/customer-orders/customers")
 def search_customer_order_customers(
     search: str = "",
