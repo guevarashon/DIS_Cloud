@@ -2511,9 +2511,13 @@ class PartsApp:
                 "WHERE o.po=%s ORDER BY r.id DESC", (po,)
             ).fetchall()
 
+        total_received_cost = sum(
+            float(row[5] or 0) * float(row[6] or 0) for row in history
+        )
+
         win = tk.Toplevel(self.root)
         win.title(f"P.O. {po} - Receiving Details")
-        self.fit_window(win, 1120, 720, 920, 580)
+        self.fit_window(win, 950, 560, 780, 450)
         ttk.Label(win, text=f"P.O. {po}", font=("Arial", 16, "bold")).pack(
             anchor="w", padx=12, pady=8
         )
@@ -2530,6 +2534,7 @@ class PartsApp:
             win, ("code", "part", "ordered", "received", "remaining", "cost"),
             ("Part Code", "Part Name", "Ordered", "Received", "Remaining", "Unit Cost")
         )
+        tree.configure(height=3)
         for row in rows:
             vals = list(row)
             vals[5] = f"PHP {float(vals[5] or 0):,.2f}"
@@ -2546,13 +2551,19 @@ class PartsApp:
             ("Receipt ID", "Invoice Number", "Received Date", "Part Code",
              "Part Name", "Qty Received", "Unit Cost")
         )
+        hist.configure(height=4)
         for row in history:
             vals = list(row)
             vals[6] = f"PHP {float(vals[6] or 0):,.2f}"
             hist.insert("", "end", iid=str(row[0]), values=vals)
 
         actions = ttk.Frame(win)
-        actions.pack(fill="x", padx=12, pady=8)
+        actions.pack(side="bottom", fill="x", padx=12, pady=6)
+        ttk.Label(
+            win,
+            text=f"TOTAL RECEIVED COST: PHP {total_received_cost:,.2f}",
+            font=("Arial", 11, "bold")
+        ).pack(side="bottom", anchor="e", padx=16, pady=(0, 6))
 
         def selected_receipt():
             chosen = hist.selection()
@@ -2592,6 +2603,11 @@ class PartsApp:
             actions, text="Receive More from This P.O.",
             command=lambda: (win.destroy(), self.open_receive_po_window(po))
         ).pack(side="right", padx=4)
+
+        win.update_idletasks()
+        self.fit_window(win, 950, 560, 780, 450)
+        win.lift()
+        win.focus_force()
 
     def view_receipt_details(self, receipt_id, parent=None):
         if receipt_id is None:
