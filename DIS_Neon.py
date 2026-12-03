@@ -27,7 +27,7 @@ try:
 except ImportError:
     Image = ImageTk = None
 
-API_BASE_URL = os.environ.get('DIS_API_URL', 'http://127.0.0.1:8000').rstrip('/')
+API_BASE_URL = os.environ.get('DIS_API_URL', 'https://dis-backend-0dyb.onrender.com').rstrip('/')
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AHPartsManager"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -191,6 +191,7 @@ class PartsApp:
         self.current_username = None
         self.current_role = "User"
         self.user_permissions = set()
+        self._settings_cache = {}
         self.login()
 
 
@@ -216,38 +217,28 @@ class PartsApp:
         except tk.TclError:
             pass
 
+    def load_settings(self):
+        result = api_request("/settings", token=self.api_token)
+        settings = result.get("settings", {}) or {}
+        defaults = {
+            "global_markup_percent": "0",
+            "vat_percent": "12",
+            "inventory_categories": "Automotive parts\nMaintenance parts\nEquipment parts",
+        }
+        self._settings_cache = {**defaults, **settings}
+
     def get_setting(self, key, default=""):
-        with connect() as c:
-            row = c.execute(
-                "SELECT setting_value FROM app_settings WHERE setting_key=%s", (key,)
-            ).fetchone()
-        return row[0] if row else default
+        return self._settings_cache.get(key, default)
 
     def save_setting(self, key, value):
-        with connect() as c:
-            c.execute(
-                "INSERT INTO app_settings(setting_key, setting_value) VALUES(%s, %s) "
-                "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
-                (key, str(value))
-            )
-    def get_inventory_categories(self):
-        try:
-            result = api_request(
-                "/settings/inventory-categories",
-                token=self.api_token
-            )
-            raw = result.get(
-                "categories",
-                "Automotive parts\nMaintenance parts\nEquipment parts"
-            )
-        except Exception as err:
-            messagebox.showerror(
-                "Inventory Settings Error",
-                str(err),
-                parent=self.root
-            )
-            raw = "Automotive parts\nMaintenance parts\nEquipment parts"
+        # Persistence is handled by PUT /settings.
+        self._settings_cache[key] = str(value)
 
+    def get_inventory_categories(self):
+        raw = self.get_setting(
+            "inventory_categories",
+            "Automotive parts\nMaintenance parts\nEquipment parts"
+        )
         values = [line.strip() for line in raw.splitlines() if line.strip()]
         return values or ["Uncategorized"]
 
@@ -570,7 +561,7 @@ class PartsApp:
 
     def _banner_image(self, parent, width, height):
         """Render the DIS logo at a restrained size on a neutral background."""
-        image_path = Path(__file__).resolve().parent / "assets" / "dis_logo.png"
+        image_path = Path(__file__).resolve().parent / "assets" / "dis_cloud_logo.png"
         if not image_path.exists() or Image is None:
             return None
         try:
@@ -630,12 +621,12 @@ class PartsApp:
 
         tk.Label(left_content, text="WELCOME TO", bg="#343a40", fg="#d9dee2",
                  font=("Arial", 12, "bold")).grid(row=0, column=0, pady=(12, 4))
-        logo_path = Path(__file__).resolve().parent / "assets" / "dis_logo.png"
+        logo_path = Path(__file__).resolve().parent / "assets" / "dis_cloud_logo.png"
         logo_photo = None
         if Image is not None and logo_path.exists():
             try:
                 logo = Image.open(logo_path).convert("RGBA")
-                logo.thumbnail((390, 220), Image.Resampling.LANCZOS)
+                logo.thumbnail((520, 340), Image.Resampling.LANCZOS)
                 logo_photo = ImageTk.PhotoImage(logo)
             except Exception:
                 logo_photo = None
@@ -743,6 +734,19 @@ class PartsApp:
             self.current_username = result.get("username", u)
             self.current_role = result.get("role", "User") or "User"
             self.user_permissions = set(result.get("permissions", []))
+            try:
+                self.load_settings()
+            except Exception as err:
+                self.api_token = None
+                self.current_username = None
+                self.current_role = "User"
+                self.user_permissions = set()
+                messagebox.showerror(
+                    "Settings Load Failed",
+                    "Could not load application settings. Please try logging in again.\n\n" + str(err),
+                    parent=self.root
+                )
+                return
             self.dashboard()
 
 
@@ -790,12 +794,12 @@ class PartsApp:
     )
 
     def _load_user_permissions(self, username):
-        with connect() as c:
-            rows = c.execute(
-                "SELECT permission_key FROM user_permissions WHERE username=%s AND allowed=1",
-                (username,)
-            ).fetchall()
-        return {row[0] for row in rows}
+        result = api_request("/auth/me", token=self.api_token)
+        if not result.get("authenticated"):
+            raise RuntimeError("The current session is no longer authenticated.")
+        if result.get("username") != username:
+            raise RuntimeError("The authenticated account does not match the requested user.")
+        return set(result.get("permissions", []))
 
     def _can_access(self, permission_key):
         return self.current_role == "Administrator" or permission_key in getattr(self, "user_permissions", set())
@@ -4584,18 +4588,32 @@ class PartsApp:
 
     def _require_admin(self):
         username = getattr(self, "current_username", None)
-        if not username:
+        token = getattr(self, "api_token", None)
+        if not username or not token:
             messagebox.showerror("Administrator Only", "Please sign in again.")
             return False
+
         try:
-            with connect() as c:
-                row = c.execute("SELECT COALESCE(role,'User') FROM users WHERE username=%s", (username,)).fetchone()
-        except psycopg.Error:
-            row = None
-        actual_role = row[0] if row else "User"
+            result = api_request("/auth/me", token=token)
+        except Exception as err:
+            messagebox.showerror(
+                "Administrator Check Failed",
+                "Could not verify administrator access. Please sign in again.\n\n" + str(err)
+            )
+            return False
+
+        if not result.get("authenticated") or result.get("username") != username:
+            messagebox.showerror("Administrator Only", "Your session is no longer valid. Please sign in again.")
+            return False
+
+        actual_role = result.get("role", "User") or "User"
         self.current_role = actual_role
+        self.user_permissions = set(result.get("permissions", []))
         if actual_role != "Administrator":
-            messagebox.showerror("Administrator Only", "This action is restricted to an active Administrator account. Please sign in again if your access was recently changed.")
+            messagebox.showerror(
+                "Administrator Only",
+                "This action is restricted to an active Administrator account. Please sign in again if your access was recently changed."
+            )
             return False
         return True
 
@@ -4658,12 +4676,22 @@ class PartsApp:
     def admin_refresh_accounts(self):
         if not self._require_admin() or not hasattr(self, "admin_account_tree"):
             return
-        for item in self.admin_account_tree.get_children():
-            self.admin_account_tree.delete(item)
-        with connect() as c:
-            rows = c.execute("SELECT username, COALESCE(role,'User') FROM users ORDER BY LOWER(username)").fetchall()
-        for username, role in rows:
-            self.admin_account_tree.insert("", "end", iid=username, values=(username, role))
+        try:
+            result = api_request("/admin/accounts", token=self.api_token)
+            accounts = result.get("accounts", [])
+            if not isinstance(accounts, list):
+                raise RuntimeError("The server returned an invalid account list.")
+
+            tree = self.admin_account_tree
+            for item in tree.get_children():
+                tree.delete(item)
+            for account in accounts:
+                username = account.get("username")
+                role = account.get("role", "User") or "User"
+                if username:
+                    tree.insert("", "end", iid=username, values=(username, role))
+        except Exception as err:
+            messagebox.showerror("Account List Error", str(err), parent=self.root)
 
     def admin_reset_account_password(self):
         if not self._require_admin():
@@ -4721,19 +4749,13 @@ class PartsApp:
                 parent=dialog
             ):
                 return
-            salt = secrets.token_hex(16)
-            password_hash = make_hash(new_password, salt)
             try:
-                with connect() as c:
-                    updated = c.execute(
-                        "UPDATE users SET salt=%s, password_hash=%s WHERE username=%s",
-                        (salt, password_hash, username)
-                    ).rowcount
-                if not updated:
-                    messagebox.showerror("Account Not Found", "This account no longer exists. Refresh the account list and try again.", parent=dialog)
-                    dialog.destroy()
-                    self.admin_refresh_accounts()
-                    return
+                api_request(
+                    f"/admin/accounts/{urllib.parse.quote(username, safe='')}/password",
+                    method="PUT",
+                    payload={"password": new_password},
+                    token=self.api_token
+                )
                 # If this same account is remembered on this Windows profile, remove the stale saved login.
                 if LOGIN_FILE.exists():
                     try:
@@ -4743,10 +4765,27 @@ class PartsApp:
                             LOGIN_FILE.unlink()
                     except Exception:
                         pass
-                messagebox.showinfo("Password Reset", f"A new password has been set for '{username}'. Give the new password to that account holder securely.", parent=dialog)
+                messagebox.showinfo(
+                    "Password Reset",
+                    f"A new password has been set for '{username}'. Give the new password to that account holder securely.",
+                    parent=dialog
+                )
                 dialog.destroy()
-            except psycopg.Error as err:
-                messagebox.showerror("Reset Failed", f"Could not reset the password: {err}", parent=dialog)
+            except Exception as err:
+                if str(err) == "Account not found.":
+                    messagebox.showerror(
+                        "Account Not Found",
+                        "This account no longer exists. Refresh the account list and try again.",
+                        parent=dialog
+                    )
+                    dialog.destroy()
+                    self.admin_refresh_accounts()
+                else:
+                    messagebox.showerror(
+                        "Reset Failed",
+                        f"Could not reset the password: {err}",
+                        parent=dialog
+                    )
 
         buttons = ttk.Frame(box)
         buttons.pack(fill="x", pady=(4, 0))
@@ -4776,11 +4815,17 @@ class PartsApp:
         confirm_entry.pack(fill="x", pady=(3, 12))
 
         def create():
+            if not self._require_admin():
+                dialog.destroy()
+                return
             username = username_entry.get().strip()
             password = password_entry.get()
             confirm = confirm_entry.get()
             if len(username) < 3:
                 messagebox.showwarning("Invalid Username", "Username must have at least 3 characters.", parent=dialog)
+                return
+            if len(username) > 100:
+                messagebox.showwarning("Invalid Username", "Username cannot exceed 100 characters.", parent=dialog)
                 return
             if len(password) < 10:
                 messagebox.showwarning("Weak Password", "Password must have at least 10 characters.", parent=dialog)
@@ -4788,21 +4833,26 @@ class PartsApp:
             if password != confirm:
                 messagebox.showerror("Password Mismatch", "The passwords do not match.", parent=dialog)
                 return
-            salt = secrets.token_hex(16)
             try:
-                with connect() as c:
-                    c.execute("INSERT INTO users (username, salt, password_hash, role) VALUES (%s, %s, %s, 'Administrator')",
-                              (username, salt, make_hash(password, salt)))
-                    for permission_key, _label in self.PERMISSION_LABELS:
-                        c.execute("INSERT INTO user_permissions(username, permission_key, allowed) VALUES(%s,%s,1) ON CONFLICT(username, permission_key) DO UPDATE SET allowed=EXCLUDED.allowed",
-                                  (username, permission_key))
+                api_request(
+                    "/admin/accounts",
+                    method="POST",
+                    payload={"username": username, "password": password},
+                    token=self.api_token
+                )
                 self.admin_refresh_accounts()
-                messagebox.showinfo("Administrator Created", f"Administrator account '{username}' was created successfully.", parent=dialog)
+                messagebox.showinfo(
+                    "Administrator Created",
+                    f"Administrator account '{username}' was created successfully.",
+                    parent=dialog
+                )
                 dialog.destroy()
-            except psycopg.IntegrityError:
-                messagebox.showerror("Username Already Exists", "Choose a different username.", parent=dialog)
-            except psycopg.Error as err:
-                messagebox.showerror("Create Failed", f"Could not create the account: {err}", parent=dialog)
+            except Exception as err:
+                detail = str(err)
+                if "already exists" in detail.lower():
+                    messagebox.showerror("Username Already Exists", "Choose a different username.", parent=dialog)
+                else:
+                    messagebox.showerror("Create Failed", f"Could not create the account: {detail}", parent=dialog)
 
         ttk.Button(box, text="Create Administrator", command=create).pack(anchor="e")
         username_entry.focus_set()
@@ -4814,38 +4864,61 @@ class PartsApp:
         if not selected:
             messagebox.showwarning("Select Account", "Select an account from the list first.")
             return
+
         username = selected[0]
-        protected_owner = self.get_setting("protected_admin_username", "")
-        if new_role != "Administrator" and username == protected_owner:
-            messagebox.showerror("Protected Owner Account", "The original protected Administrator account cannot be downgraded.")
+        values = self.admin_account_tree.item(username, "values")
+        old_role = values[1] if len(values) > 1 else "User"
+
+        if old_role == new_role:
+            messagebox.showinfo("No Change", f"{username} already has the {new_role} role.")
             return
-        if username == self.current_username and new_role != "Administrator":
-            messagebox.showerror("Account Protected", "You cannot revoke Administrator access from the account currently signed in.")
-            return
-        with connect() as c:
-            row = c.execute("SELECT COALESCE(role,'User') FROM users WHERE username=%s", (username,)).fetchone()
-            if not row:
-                messagebox.showerror("Account Not Found", "Refresh the account list and try again.")
-                self.admin_refresh_accounts()
+
+        if new_role != "Administrator":
+            protected_owner = self.get_setting("protected_admin_username", "")
+            if username == protected_owner:
+                messagebox.showerror(
+                    "Protected Owner Account",
+                    "The original protected Administrator account cannot be downgraded."
+                )
                 return
-            old_role = row[0]
-            if old_role == new_role:
-                messagebox.showinfo("No Change", f"{username} already has the {new_role} role.")
+            if username == self.current_username:
+                messagebox.showerror(
+                    "Account Protected",
+                    "You cannot revoke Administrator access from the account currently signed in."
+                )
                 return
-            if old_role == "Administrator" and new_role != "Administrator":
-                admin_count = c.execute("SELECT COUNT(*) FROM users WHERE role='Administrator'").fetchone()[0]
-                if admin_count <= 1:
-                    messagebox.showerror("Last Administrator Protected", "The last Administrator account cannot be downgraded.")
-                    return
-        if not messagebox.askyesno("Confirm Role Change", f"Change {username} from {old_role} to {new_role}?", parent=self.root):
+
+        if not messagebox.askyesno(
+            "Confirm Role Change",
+            f"Change {username} from {old_role} to {new_role}?",
+            parent=self.root
+        ):
             return
+
         try:
-            with connect() as c:
-                c.execute("UPDATE users SET role=%s WHERE username=%s", (new_role, username))
+            api_request(
+                f"/admin/accounts/{urllib.parse.quote(username, safe='')}/role",
+                method="PUT",
+                payload={"role": new_role},
+                token=self.api_token
+            )
             self.admin_refresh_accounts()
             messagebox.showinfo("Account Updated", f"{username} is now {new_role}.")
-        except psycopg.Error as err:
-            messagebox.showerror("Update Failed", f"Could not update the account: {err}")
+        except Exception as err:
+            detail = str(err)
+            if detail == "Account not found.":
+                messagebox.showerror(
+                    "Account Not Found",
+                    "This account no longer exists. Refresh the account list and try again.",
+                    parent=self.root
+                )
+                self.admin_refresh_accounts()
+            else:
+                messagebox.showerror(
+                    "Update Failed",
+                    f"Could not update the account: {detail}",
+                    parent=self.root
+                )
 
     def _selected_admin_account(self):
         selected = self.admin_account_tree.selection() if hasattr(self, "admin_account_tree") else ()
@@ -4860,16 +4933,32 @@ class PartsApp:
         username = self._selected_admin_account()
         if not username:
             return
-        with connect() as c:
-            row = c.execute("SELECT COALESCE(role,'User') FROM users WHERE username=%s", (username,)).fetchone()
-            allowed_rows = c.execute("SELECT permission_key FROM user_permissions WHERE username=%s AND allowed=1", (username,)).fetchall()
-        if not row:
-            messagebox.showerror("Account Not Found", "Refresh the account list and try again.")
-            self.admin_refresh_accounts()
+
+        try:
+            result = api_request(
+                f"/admin/accounts/{urllib.parse.quote(username, safe='')}/permissions",
+                token=self.api_token
+            )
+        except Exception as err:
+            if str(err) == "Account not found.":
+                messagebox.showerror("Account Not Found", "Refresh the account list and try again.")
+                self.admin_refresh_accounts()
+            else:
+                messagebox.showerror("Permission Load Error", str(err), parent=self.root)
             return
-        role = row[0]
+
+        if result.get("username") != username:
+            messagebox.showerror("Permission Load Error", "The server returned permissions for a different account.", parent=self.root)
+            return
+
+        role = result.get("role", "User") or "User"
         if role == "Administrator":
             messagebox.showinfo("Administrator Full Access", f"{username} is an Administrator. Administrator accounts always have full access. Revoke Administrator status first if you want to set limited access.")
+            return
+
+        current_permissions = result.get("permissions", {})
+        if not isinstance(current_permissions, dict):
+            messagebox.showerror("Permission Load Error", "The server returned an invalid permissions list.", parent=self.root)
             return
 
         dialog = tk.Toplevel(self.root)
@@ -4881,7 +4970,6 @@ class PartsApp:
         box.pack(fill="both", expand=True)
         ttk.Label(box, text=f"FUNCTION ACCESS: {username}", font=("Arial", 15, "bold")).pack(anchor="w", pady=(0, 5))
         ttk.Label(box, text="Check only the sections this account is allowed to open.").pack(anchor="w", pady=(0, 10))
-        current = {item[0] for item in allowed_rows}
         vars_by_key = {}
         # Independently scrollable permission list
         permission_area = ttk.Frame(box)
@@ -4920,7 +5008,7 @@ class PartsApp:
         )
 
         for key, label in self.PERMISSION_LABELS:
-            var = tk.BooleanVar(value=(key in current))
+            var = tk.BooleanVar(value=bool(current_permissions.get(key, False)))
             vars_by_key[key] = var
             ttk.Checkbutton(
                 permission_list, text=label, variable=var
@@ -4935,14 +5023,20 @@ class PartsApp:
         ttk.Button(quick, text="LIMITED / CLEAR ALL", command=lambda: set_all(False)).pack(side="left")
 
         def save_permissions():
+            if not self._require_admin():
+                dialog.destroy()
+                return
             try:
-                with connect() as c:
-                    for key, var in vars_by_key.items():
-                        c.execute(
-                            "INSERT INTO user_permissions(username, permission_key, allowed) VALUES(%s,%s,%s) "
-                            "ON CONFLICT(username, permission_key) DO UPDATE SET allowed=excluded.allowed",
-                            (username, key, 1 if var.get() else 0)
-                        )
+                permissions = {
+                    key: bool(var.get())
+                    for key, var in vars_by_key.items()
+                }
+                api_request(
+                    f"/admin/accounts/{urllib.parse.quote(username, safe='')}/permissions",
+                    method="PUT",
+                    payload={"permissions": permissions},
+                    token=self.api_token
+                )
                 if username == self.current_username:
                     self.user_permissions = self._load_user_permissions(username)
                     messagebox.showinfo("Access Updated", "Your access changes are saved. They will fully apply after you log out and sign in again.", parent=dialog)
@@ -4950,53 +5044,69 @@ class PartsApp:
                     messagebox.showinfo("Access Updated", f"Permissions for {username} have been saved.", parent=dialog)
                 dialog.destroy()
                 self.admin_refresh_accounts()
-            except psycopg.Error as err:
+            except Exception as err:
                 messagebox.showerror("Save Failed", f"Could not save permissions: {err}", parent=dialog)
 
         ttk.Button(box, text="SAVE ACCESS PERMISSIONS", command=save_permissions).pack(anchor="e", pady=(10, 0))
-
     def admin_delete_account(self):
         if not self._require_admin():
             return
         username = self._selected_admin_account()
         if not username:
             return
+
         if username == self.current_username:
-            messagebox.showerror("Account Protected", "You cannot delete the account currently signed in.")
+            messagebox.showerror(
+                "Account Protected",
+                "You cannot delete the account currently signed in."
+            )
             return
+
         protected_owner = self.get_setting("protected_admin_username", "")
         if username == protected_owner:
-            messagebox.showerror("Protected Owner Account", "The original protected Administrator account cannot be deleted.")
+            messagebox.showerror(
+                "Protected Owner Account",
+                "The original protected Administrator account cannot be deleted."
+            )
             return
-        with connect() as c:
-            row = c.execute("SELECT COALESCE(role,'User') FROM users WHERE username=%s", (username,)).fetchone()
-            if not row:
-                messagebox.showerror("Account Not Found", "Refresh the account list and try again.")
-                self.admin_refresh_accounts()
-                return
-            if row[0] == "Administrator":
-                admin_count = c.execute("SELECT COUNT(*) FROM users WHERE role='Administrator'").fetchone()[0]
-                if admin_count <= 1:
-                    messagebox.showerror("Last Administrator Protected", "The last Administrator account cannot be deleted.")
-                    return
+
         choice = messagebox.askyesno(
             "Delete Account",
-            f"Delete account '{username}' from the active Neon database?\n\n"
-            "Existing backup files will remain unchanged.",
+            f"Delete account '{username}' from the active DIS server?\\n\\n"
+            "Its permissions will be removed and its name will be anonymized "
+            "in stock movement history. Existing backup files will remain unchanged.",
             parent=self.root
         )
         if not choice:
             return
+
         try:
-            with connect() as c:
-                c.execute("DELETE FROM user_permissions WHERE username=%s", (username,))
-                c.execute("DELETE FROM users WHERE username=%s", (username,))
-                c.execute("UPDATE stock_movements SET notes=REPLACE(notes, %s, '[deleted account]') WHERE POSITION(%s IN notes) > 0", (username, username))
-                c.execute("UPDATE stock_movements SET username=%s WHERE username=%s", ("[deleted account]", username))
+            api_request(
+                f"/admin/accounts/{urllib.parse.quote(username, safe='')}",
+                method="DELETE",
+                token=self.api_token
+            )
             self.admin_refresh_accounts()
-            messagebox.showinfo("Account Deleted", f"Account '{username}' has been deleted.")
-        except psycopg.Error as err:
-            messagebox.showerror("Delete Failed", f"Could not delete account: {err}")
+            messagebox.showinfo(
+                "Account Deleted",
+                f"Account '{username}' has been deleted.",
+                parent=self.root
+            )
+        except Exception as err:
+            detail = str(err)
+            if detail == "Account not found.":
+                messagebox.showerror(
+                    "Account Not Found",
+                    "This account no longer exists. Refresh the account list and try again.",
+                    parent=self.root
+                )
+                self.admin_refresh_accounts()
+            else:
+                messagebox.showerror(
+                    "Delete Failed",
+                    f"Could not delete account: {detail}",
+                    parent=self.root
+                )
 
     def admin_delete_sale(self):
         if not self._can_perform("delete_posted_sales"):
@@ -5092,22 +5202,49 @@ class PartsApp:
                 raise ValueError("Markup percentage must be a valid non-negative number.")
             if not math.isfinite(vat_percent) or vat_percent < 0 or vat_percent > 100:
                 raise ValueError("VAT percentage must be between 0 and 100.")
-            for key, entry in self.setting_entries.items():
-                self.save_setting(key, entry.get().strip())
-            self.save_setting("global_markup_percent", markup)
-            self.save_setting("vat_percent", vat_percent)
-            categories = [line.strip() for line in self.category_list_text.get("1.0", "end").splitlines() if line.strip()]
-            if not categories: raise ValueError("Enter at least one inventory category.")
-            self.save_setting("inventory_categories", "\n".join(dict.fromkeys(categories)))
-            if hasattr(self, "category"): self.category.configure(values=self.get_inventory_categories())
+
+            categories = [
+                line.strip()
+                for line in self.category_list_text.get("1.0", "end").splitlines()
+                if line.strip()
+            ]
+            categories = list(dict.fromkeys(categories))
+            if not categories:
+                raise ValueError("Enter at least one inventory category.")
+
+            settings = {
+                key: entry.get().strip()
+                for key, entry in self.setting_entries.items()
+            }
+            settings.update({
+                "global_markup_percent": str(markup),
+                "vat_percent": str(vat_percent),
+                "inventory_categories": "\n".join(categories),
+            })
+
+            api_request(
+                "/settings",
+                method="PUT",
+                payload={"settings": settings},
+                token=self.api_token
+            )
+            self._settings_cache.update(settings)
+
+            if hasattr(self, "category"):
+                self.category.configure(values=self.get_inventory_categories())
             self.refresh_parts()
             if hasattr(self, "sale_fields"):
                 self.fill_sale_price()
             if hasattr(self, "co_fields"):
                 self.fill_customer_order_price()
-            messagebox.showinfo("Settings Saved", "Company information, VAT, and markup settings were saved.")
+            messagebox.showinfo(
+                "Settings Saved",
+                "Company information, VAT, and markup settings were saved."
+            )
         except ValueError as e:
             messagebox.showerror("Invalid Pricing Setting", str(e))
+        except Exception as e:
+            messagebox.showerror("Settings Save Failed", str(e))
 
     def build_reports(self):
         ttk.Label(self.reports, text="Reports Center",
@@ -5842,6 +5979,12 @@ class PartsApp:
 
 if __name__ == "__main__":
     root = tk.Tk()
+    try:
+        icon_path = Path(__file__).resolve().parent / "assets" / "dis_cloud.ico"
+        if icon_path.exists():
+            root.iconbitmap(str(icon_path))
+    except Exception:
+        pass
     try:
         app = PartsApp(root)
     except Exception as err:

@@ -1,4 +1,7 @@
 from datetime import date
+import hashlib
+import math
+import secrets
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
@@ -87,6 +90,29 @@ def validate_existing_database_schema():
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=1, max_length=256)
+
+
+class SettingsUpdateRequest(BaseModel):
+    settings: dict[str, str]
+
+
+class AdminCreateAccountRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=100)
+    password: str = Field(min_length=10, max_length=256)
+
+
+class AdminPasswordResetRequest(BaseModel):
+    password: str = Field(min_length=10, max_length=256)
+
+
+class AdminRoleUpdateRequest(BaseModel):
+    role: str = Field(pattern='^(Administrator|User)$')
+
+
+class AdminPermissionsUpdateRequest(BaseModel):
+    permissions: dict[str, bool]
+
+
 class InventoryPartRequest(BaseModel):
     code: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=200)
@@ -258,6 +284,360 @@ def get_my_account(
             detail="Account verification service is unavailable."
         )
 
+
+
+@app.get("/settings")
+def get_settings(username: str = Depends(get_current_username)):
+    try:
+        user = get_current_user(username)
+        if not user:
+            raise HTTPException(status_code=401, detail="Account no longer exists.")
+
+        keys = (
+            "company_name", "company_address", "company_phone",
+            "company_details", "inventory_categories",
+            "global_markup_percent", "vat_percent"
+        )
+        placeholders = ", ".join(["%s"] * len(keys))
+        with get_connection() as conn:
+            rows = conn.execute(
+                f"SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN ({placeholders})",
+                keys
+            ).fetchall()
+            settings = dict(rows)
+            if user.get("role") == "Administrator":
+                row = conn.execute(
+                    "SELECT setting_value FROM app_settings WHERE setting_key = %s",
+                    ("protected_admin_username",)
+                ).fetchone()
+                if row:
+                    settings["protected_admin_username"] = row[0]
+
+        return {"settings": settings}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not retrieve application settings.")
+
+
+@app.put("/settings")
+def update_settings(
+    request: SettingsUpdateRequest,
+    user: dict = Depends(require_permission("settings"))
+):
+    allowed_limits = {
+        "company_name": 200,
+        "company_address": 500,
+        "company_phone": 100,
+        "company_details": 1000,
+        "inventory_categories": 5000,
+        "global_markup_percent": 50,
+        "vat_percent": 50
+    }
+    try:
+        if not request.settings:
+            raise HTTPException(status_code=400, detail="No settings were provided.")
+        unknown = set(request.settings) - set(allowed_limits)
+        if unknown:
+            raise HTTPException(status_code=400, detail="One or more settings are not allowed to be changed.")
+
+        clean = {}
+        for key, raw_value in request.settings.items():
+            value = raw_value.strip()
+            if len(value) > allowed_limits[key]:
+                raise HTTPException(status_code=400, detail=f"{key} is too long.")
+            if key in ("global_markup_percent", "vat_percent"):
+                try:
+                    number = float(value or "0")
+                except ValueError:
+                    raise HTTPException(status_code=400, detail=f"{key} must be a valid number.")
+                if not math.isfinite(number) or number < 0:
+                    raise HTTPException(status_code=400, detail=f"{key} must be a valid non-negative number.")
+                if key == "vat_percent" and number > 100:
+                    raise HTTPException(status_code=400, detail="VAT percentage must be between 0 and 100.")
+            if key == "inventory_categories":
+                categories = list(dict.fromkeys(line.strip() for line in value.splitlines() if line.strip()))
+                if not categories:
+                    raise HTTPException(status_code=400, detail="Enter at least one inventory category.")
+                value = "\n".join(categories)
+            clean[key] = value
+
+        with get_connection() as conn:
+            for key, value in clean.items():
+                conn.execute(
+                    "INSERT INTO app_settings(setting_key, setting_value) VALUES(%s, %s) "
+                    "ON CONFLICT(setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+                    (key, value)
+                )
+        return {"saved": True, "settings": clean}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not save application settings.")
+
+
+# ---------------------------------------------------------
+# ADMINISTRATOR ACCOUNT MANAGEMENT
+# Administrator-only account and permission operations
+# ---------------------------------------------------------
+
+ADMIN_PERMISSION_KEYS = (
+    "inventory", "orders", "unsend_purchase_orders", "receiving",
+    "manage_receipts", "sales", "customer_orders", "customers",
+    "add_customers", "edit_customers", "delete_customers", "suppliers",
+    "history", "reports", "settings", "edit_inventory",
+    "delete_inventory", "delete_posted_sales"
+)
+
+
+def _get_protected_admin_username(conn):
+    row = conn.execute(
+        "SELECT setting_value FROM app_settings WHERE setting_key = %s",
+        ("protected_admin_username",)
+    ).fetchone()
+    return row[0] if row and row[0] else ""
+
+
+@app.get("/admin/accounts")
+def admin_list_accounts(admin: dict = Depends(require_administrator)):
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                "SELECT username, COALESCE(role, 'User') FROM users ORDER BY LOWER(username)"
+            ).fetchall()
+        return {
+            "accounts": [
+                {"username": row[0], "role": row[1]}
+                for row in rows
+            ]
+        }
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not retrieve accounts.")
+
+
+@app.post("/admin/accounts")
+def admin_create_account(
+    request: AdminCreateAccountRequest,
+    admin: dict = Depends(require_administrator)
+):
+    username = request.username.strip()
+    if len(username) < 3:
+        raise HTTPException(status_code=400, detail="Username must have at least 3 characters.")
+
+    salt = secrets.token_hex(16)
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256", request.password.encode("utf-8"), bytes.fromhex(salt), 300000
+    ).hex()
+
+    try:
+        with get_connection() as conn:
+            conn.execute(
+                "INSERT INTO users (username, salt, password_hash, role) "
+                "VALUES (%s, %s, %s, 'Administrator')",
+                (username, salt, password_hash)
+            )
+            for permission_key in ADMIN_PERMISSION_KEYS:
+                conn.execute(
+                    "INSERT INTO user_permissions(username, permission_key, allowed) "
+                    "VALUES(%s, %s, 1) "
+                    "ON CONFLICT(username, permission_key) "
+                    "DO UPDATE SET allowed = EXCLUDED.allowed",
+                    (username, permission_key)
+                )
+        return {"created": True, "username": username, "role": "Administrator"}
+    except Exception as exc:
+        if exc.__class__.__name__ == "UniqueViolation":
+            raise HTTPException(status_code=409, detail="Username already exists.")
+        raise HTTPException(status_code=503, detail="Could not create the account.")
+
+
+@app.put("/admin/accounts/{username}/password")
+def admin_reset_account_password(
+    username: str,
+    request: AdminPasswordResetRequest,
+    admin: dict = Depends(require_administrator)
+):
+    username = username.strip()
+    salt = secrets.token_hex(16)
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256", request.password.encode("utf-8"), bytes.fromhex(salt), 300000
+    ).hex()
+    try:
+        with get_connection() as conn:
+            result = conn.execute(
+                "UPDATE users SET salt = %s, password_hash = %s WHERE username = %s",
+                (salt, password_hash, username)
+            )
+            if result.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Account not found.")
+        return {"updated": True, "username": username}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not reset the account password.")
+
+
+@app.put("/admin/accounts/{username}/role")
+def admin_change_account_role(
+    username: str,
+    request: AdminRoleUpdateRequest,
+    admin: dict = Depends(require_administrator)
+):
+    username = username.strip()
+    new_role = request.role
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                "SELECT username, COALESCE(role, 'User') FROM users "
+                "ORDER BY username FOR UPDATE"
+            ).fetchall()
+            target = next((row for row in rows if row[0] == username), None)
+            if not target:
+                raise HTTPException(status_code=404, detail="Account not found.")
+
+            old_role = target[1]
+            if old_role == new_role:
+                return {"updated": True, "username": username, "role": new_role, "changed": False}
+
+            protected_owner = _get_protected_admin_username(conn)
+            if new_role != "Administrator" and username == protected_owner:
+                raise HTTPException(status_code=403, detail="The protected owner account cannot be downgraded.")
+            if new_role != "Administrator" and username == admin["username"]:
+                raise HTTPException(status_code=403, detail="You cannot revoke Administrator access from your own account.")
+
+            if old_role == "Administrator" and new_role != "Administrator":
+                admin_count = sum(1 for row in rows if row[1] == "Administrator")
+                if admin_count <= 1:
+                    raise HTTPException(status_code=403, detail="The last Administrator account cannot be downgraded.")
+
+            conn.execute(
+                "UPDATE users SET role = %s WHERE username = %s",
+                (new_role, username)
+            )
+        return {"updated": True, "username": username, "role": new_role, "changed": True}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not update the account role.")
+
+
+@app.get("/admin/accounts/{username}/permissions")
+def admin_get_account_permissions(
+    username: str,
+    admin: dict = Depends(require_administrator)
+):
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(role, 'User') FROM users WHERE username = %s",
+                (username,)
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Account not found.")
+            permission_rows = conn.execute(
+                "SELECT permission_key FROM user_permissions "
+                "WHERE username = %s AND allowed = 1",
+                (username,)
+            ).fetchall()
+        return {
+            "username": username,
+            "role": row[0],
+            "permissions": {key: any(item[0] == key for item in permission_rows)
+                            for key in ADMIN_PERMISSION_KEYS}
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not retrieve account permissions.")
+
+
+@app.put("/admin/accounts/{username}/permissions")
+def admin_update_account_permissions(
+    username: str,
+    request: AdminPermissionsUpdateRequest,
+    admin: dict = Depends(require_administrator)
+):
+    username = username.strip()
+    supplied = request.permissions
+    unknown = set(supplied) - set(ADMIN_PERMISSION_KEYS)
+    if unknown:
+        raise HTTPException(status_code=400, detail="One or more permission keys are not recognized.")
+    if set(supplied) != set(ADMIN_PERMISSION_KEYS):
+        raise HTTPException(status_code=400, detail="All 18 permission settings must be provided.")
+
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(role, 'User') FROM users WHERE username = %s FOR UPDATE",
+                (username,)
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Account not found.")
+            if row[0] == "Administrator":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Administrator accounts have full access. Change the account role to User first."
+                )
+
+            for permission_key in ADMIN_PERMISSION_KEYS:
+                conn.execute(
+                    "INSERT INTO user_permissions(username, permission_key, allowed) "
+                    "VALUES(%s, %s, %s) "
+                    "ON CONFLICT(username, permission_key) "
+                    "DO UPDATE SET allowed = EXCLUDED.allowed",
+                    (username, permission_key, int(supplied[permission_key]))
+                )
+        return {"saved": True, "username": username, "permissions": supplied}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not save account permissions.")
+
+
+@app.delete("/admin/accounts/{username}")
+def admin_delete_account(
+    username: str,
+    admin: dict = Depends(require_administrator)
+):
+    username = username.strip()
+    if username == admin["username"]:
+        raise HTTPException(status_code=403, detail="You cannot delete the account currently signed in.")
+
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                "SELECT username, COALESCE(role, 'User') FROM users "
+                "ORDER BY username FOR UPDATE"
+            ).fetchall()
+            target = next((row for row in rows if row[0] == username), None)
+            if not target:
+                raise HTTPException(status_code=404, detail="Account not found.")
+
+            protected_owner = _get_protected_admin_username(conn)
+            if username == protected_owner:
+                raise HTTPException(status_code=403, detail="The protected owner account cannot be deleted.")
+
+            if target[1] == "Administrator":
+                admin_count = sum(1 for row in rows if row[1] == "Administrator")
+                if admin_count <= 1:
+                    raise HTTPException(status_code=403, detail="The last Administrator account cannot be deleted.")
+
+            conn.execute("DELETE FROM user_permissions WHERE username = %s", (username,))
+            conn.execute("DELETE FROM users WHERE username = %s", (username,))
+            conn.execute(
+                "UPDATE stock_movements SET notes = REPLACE(notes, %s, '[deleted account]') "
+                "WHERE POSITION(%s IN notes) > 0",
+                (username, username)
+            )
+            conn.execute(
+                "UPDATE stock_movements SET username = %s WHERE username = %s",
+                ("[deleted account]", username)
+            )
+        return {"deleted": True, "username": username}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not delete the account.")
 
 
 # ---------------------------------------------------------
