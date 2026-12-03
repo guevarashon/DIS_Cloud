@@ -27,7 +27,7 @@ try:
 except ImportError:
     Image = ImageTk = None
 
-API_BASE_URL = os.environ.get('DIS_API_URL', 'https://dis-backend-0dyb.onrender.com').rstrip('/')
+API_BASE_URL = os.environ.get('DIS_API_URL', 'https://dis-backend-0dyb.onrender.com').strip().rstrip('/')
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AHPartsManager"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 
