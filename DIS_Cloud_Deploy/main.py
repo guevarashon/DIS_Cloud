@@ -3,6 +3,7 @@ import hashlib
 import math
 import secrets
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from auth import authenticate_user, get_current_user
@@ -13,6 +14,16 @@ from authorization import require_permission, require_administrator
 app = FastAPI(
     title="DIS Backend API",
     version="1.0.0"
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:8080",
+        "http://localhost:8080",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
