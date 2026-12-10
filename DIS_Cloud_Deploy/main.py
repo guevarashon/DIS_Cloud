@@ -139,6 +139,19 @@ class InventoryPartRequest(BaseModel):
 
 class InventoryPartUpdateRequest(InventoryPartRequest):
     pass
+
+
+class SupplierRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=200)
+    address: str = Field(default="", max_length=500)
+    phone: str = Field(default="", max_length=50)
+
+
+class SupplierUpdateRequest(SupplierRequest):
+    pass
+
+
 class AddOrderRequest(BaseModel):
     po: str = Field(min_length=1, max_length=100)
     part_id: int = Field(gt=0)
@@ -1163,16 +1176,20 @@ def get_order_details(
         with get_connection() as conn:
             header = conn.execute(
                 """
-                SELECT
-                    MAX(supplier),
-                    MAX(supplier_code),
-                    MAX(supplier_address),
-                    MAX(supplier_phone),
-                    MIN(order_date),
-                    MAX(expected_date),
-                    MIN(confirmed),
-                    MAX(sent),
-                    COUNT(*)
+SELECT
+    MAX(supplier),
+    MAX(supplier_code),
+    MAX(supplier_address),
+    MAX(supplier_phone),
+    MIN(order_date),
+    MAX(expected_date),
+    MIN(confirmed),
+    MAX(sent),
+    COUNT(*),
+    MAX(COALESCE(order_type, 'Replenishment')),
+    MAX(customer_id),
+    MAX(customer_code),
+    MAX(customer_name)
                 FROM orders
                 WHERE po = %s
                 """,
@@ -1221,6 +1238,10 @@ def get_order_details(
             "expected_date": header[5],
             "confirmed": bool(header[6]),
             "sent": bool(header[7]),
+            "order_type": header[9] or "Replenishment",
+            "customer_id": header[10],
+            "customer_code": header[11] or "",
+            "customer_name": header[12] or "",
             "item_lines": [
                 {
                     "order_id": row[0],
@@ -2611,6 +2632,256 @@ def list_suppliers(
             status_code=503,
             detail="Could not retrieve suppliers."
         )
+# ---------------------------------------------------------
+# SUPPLIERS - MANAGEMENT LIST
+# Requires: suppliers permission
+# ---------------------------------------------------------
+
+@app.get("/suppliers/manage")
+def manage_suppliers_list(
+    search: str = "",
+    user: dict = Depends(require_permission("suppliers"))
+):
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    id,
+                    supplier_code,
+                    supplier_name,
+                    address,
+                    phone_number
+                FROM suppliers
+                WHERE (
+                    %s = ''
+                    OR supplier_name ILIKE %s
+                    OR supplier_code ILIKE %s
+                )
+                ORDER BY supplier_name
+                LIMIT 100
+                """,
+                (
+                    search.strip(),
+                    f"%{search.strip()}%",
+                    f"%{search.strip()}%"
+                )
+            ).fetchall()
+
+        return {
+            "suppliers": [
+                {
+                    "id": row[0],
+                    "supplier_code": row[1] or "",
+                    "supplier_name": row[2] or "",
+                    "address": row[3] or "",
+                    "phone_number": row[4] or ""
+                }
+                for row in rows
+            ]
+        }
+
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not retrieve supplier records."
+        )
+
+
+# ---------------------------------------------------------
+# SUPPLIERS - ADD
+# Requires: suppliers permission
+# ---------------------------------------------------------
+
+@app.post("/suppliers")
+def add_supplier(
+    request: SupplierRequest,
+    user: dict = Depends(require_permission("suppliers"))
+):
+    try:
+        code = request.code.strip()
+        name = request.name.strip()
+
+        if not code or not name:
+            raise HTTPException(
+                status_code=400,
+                detail="Supplier Code and Supplier Name are required."
+            )
+
+        with get_connection() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO suppliers
+                    (supplier_code, supplier_name, address, phone_number)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    code,
+                    name,
+                    request.address.strip(),
+                    request.phone.strip()
+                )
+            ).fetchone()
+
+        return {
+            "id": row[0],
+            "message": "Supplier added successfully."
+        }
+
+    except HTTPException:
+        raise
+    except Exception as err:
+        from psycopg.errors import UniqueViolation
+
+        if isinstance(err, UniqueViolation):
+            raise HTTPException(
+                status_code=409,
+                detail="Supplier Code or Supplier Name already exists."
+            )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Could not add supplier."
+        )
+# ---------------------------------------------------------
+# SUPPLIERS - UPDATE
+# Requires: suppliers permission
+# ---------------------------------------------------------
+
+@app.put("/suppliers/{supplier_id}")
+def update_supplier(
+    supplier_id: int,
+    request: SupplierUpdateRequest,
+    user: dict = Depends(require_permission("suppliers"))
+):
+    try:
+        code = request.code.strip()
+        name = request.name.strip()
+
+        if not code or not name:
+            raise HTTPException(
+                status_code=400,
+                detail="Supplier Code and Supplier Name are required."
+            )
+
+        with get_connection() as conn:
+            row = conn.execute(
+                """
+                UPDATE suppliers
+                SET
+                    supplier_code = %s,
+                    supplier_name = %s,
+                    address = %s,
+                    phone_number = %s
+                WHERE id = %s
+                RETURNING id
+                """,
+                (
+                    code,
+                    name,
+                    request.address.strip(),
+                    request.phone.strip(),
+                    supplier_id
+                )
+            ).fetchone()
+
+            if not row:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Supplier not found."
+                )
+
+        return {
+            "id": row[0],
+            "message": "Supplier updated successfully."
+        }
+
+    except HTTPException:
+        raise
+    except Exception as err:
+        from psycopg.errors import UniqueViolation
+
+        if isinstance(err, UniqueViolation):
+            raise HTTPException(
+                status_code=409,
+                detail="Supplier Code or Supplier Name already exists."
+            )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Could not update supplier."
+        )
+
+
+# ---------------------------------------------------------
+# SUPPLIERS - DELETE
+# Requires: suppliers permission
+# ---------------------------------------------------------
+
+@app.delete("/suppliers/{supplier_id}")
+def delete_supplier(
+    supplier_id: int,
+    user: dict = Depends(require_permission("suppliers"))
+):
+    try:
+        with get_connection() as conn:
+            supplier = conn.execute(
+                """
+                SELECT supplier_name
+                FROM suppliers
+                WHERE id = %s
+                """,
+                (supplier_id,)
+            ).fetchone()
+
+            if not supplier:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Supplier not found."
+                )
+
+            linked_order = conn.execute(
+                """
+                SELECT 1
+                FROM orders
+                WHERE LOWER(supplier) = LOWER(%s)
+                LIMIT 1
+                """,
+                (supplier[0],)
+            ).fetchone()
+
+            if linked_order:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This supplier is used by a Purchase Order and cannot be deleted."
+                )
+
+            conn.execute(
+                "DELETE FROM suppliers WHERE id = %s",
+                (supplier_id,)
+            )
+
+        return {
+            "id": supplier_id,
+            "message": "Supplier deleted successfully."
+        }
+
+    except HTTPException:
+        raise
+    except Exception as err:
+        from psycopg.errors import ForeignKeyViolation
+
+        if isinstance(err, ForeignKeyViolation):
+            raise HTTPException(
+                status_code=409,
+                detail="This supplier is linked to existing records and cannot be deleted."
+            )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Could not delete supplier."
+        )
 @app.post("/orders")
 def add_order(
     request: AddOrderRequest,
@@ -2799,6 +3070,166 @@ def add_order(
         )
 
 
+
+@app.post("/orders/{po}/send")
+def send_purchase_order(
+    po: str,
+    user: dict = Depends(require_permission("orders"))
+):
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*), MIN(confirmed), MAX(sent)
+                FROM orders
+                WHERE po = %s
+                """,
+                (po,)
+            ).fetchone()
+
+            if not row or row[0] == 0:
+                raise HTTPException(
+                    status_code=404,
+                    detail="This P.O. has no items."
+                )
+
+            if not row[1]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Confirm the P.O. before sending it."
+                )
+
+            if row[2]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This P.O. has already been sent."
+                )
+
+            conn.execute(
+                "UPDATE orders SET sent = 1 WHERE po = %s",
+                (po,)
+            )
+
+        return {
+            "po": po,
+            "sent": True,
+            "message": f"Purchase Order {po} has been sent."
+        }
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not send Purchase Order."
+        )
+
+
+@app.post("/orders/{po}/confirm")
+def confirm_purchase_order(
+    po: str,
+    user: dict = Depends(require_permission("orders"))
+):
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*), MIN(confirmed), MAX(sent),
+                       COALESCE(SUM(qty_received), 0)
+                FROM orders
+                WHERE po = %s
+                """,
+                (po,)
+            ).fetchone()
+
+            if not row or row[0] == 0:
+                raise HTTPException(
+                    status_code=404,
+                    detail="This P.O. has no items."
+                )
+
+            if row[2]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This P.O. has already been sent."
+                )
+
+            if row[1]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This P.O. is already confirmed."
+                )
+
+            conn.execute(
+                "UPDATE orders SET confirmed = 1 WHERE po = %s",
+                (po,)
+            )
+
+        return {
+            "po": po,
+            "confirmed": True,
+            "message": f"Purchase Order {po} has been confirmed."
+        }
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not confirm Purchase Order."
+        )
+
+@app.delete("/orders/items/{order_id}")
+def delete_order_item(
+    order_id: int,
+    user: dict = Depends(require_permission("orders"))
+):
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT sent, qty_received
+                FROM orders
+                WHERE id = %s
+                """,
+                (order_id,)
+            ).fetchone()
+
+            if not row:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Order item not found."
+                )
+
+            if row[0]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Sent P.O.s cannot be changed."
+                )
+
+            if row[1]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An item with receipts cannot be removed."
+                )
+
+            conn.execute(
+                "DELETE FROM orders WHERE id = %s",
+                (order_id,)
+            )
+
+        return {
+            "order_id": order_id,
+            "message": "Purchase Order item deleted successfully."
+        }
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to delete Purchase Order item."
+        )
 @app.put("/orders/items/{order_id}")
 def update_order_item(
     order_id: int,
