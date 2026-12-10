@@ -1,0 +1,399 @@
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    background: #f1f5f9;
+    color: #1e293b;
+    min-height: 100vh;
+}
+
+/* LOGIN */
+
+.login-container {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+
+.login-card {
+    background: white;
+    width: 100%;
+    max-width: 400px;
+    padding: 32px 24px;
+    border-radius: 14px;
+    box-shadow: 0 8px 25px rgba(0, 0, 0, 0.08);
+}
+
+h1 {
+    text-align: center;
+    color: #172554;
+    margin: 0 0 8px;
+    font-size: 30px;
+}
+
+.subtitle {
+    text-align: center;
+    color: #64748b;
+    margin-bottom: 30px;
+}
+
+label {
+    display: block;
+    margin: 16px 0 7px;
+    font-weight: bold;
+    font-size: 14px;
+}
+
+input {
+    width: 100%;
+    padding: 13px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-size: 16px;
+}
+
+input:focus {
+    outline: 2px solid #2563eb;
+    border-color: #2563eb;
+}
+
+button {
+    width: 100%;
+    margin-top: 24px;
+    padding: 14px;
+    background: #172554;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 16px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+button:active {
+    background: #1e40af;
+}
+
+#message {
+    text-align: center;
+    font-size: 14px;
+    margin-top: 15px;
+    color: #b91c1c;
+}
+
+/* DASHBOARD */
+
+.dashboard-container {
+    max-width: 850px;
+    margin: 0 auto;
+    padding: 16px;
+}
+
+.dashboard-header {
+    background: #172554;
+    color: white;
+    padding: 20px;
+    border-radius: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+}
+
+.dashboard-header h1 {
+    color: white;
+    text-align: left;
+    font-size: 25px;
+    margin: 0;
+}
+
+.dashboard-header p {
+    margin: 6px 0 0;
+    color: #cbd5e1;
+    font-size: 13px;
+}
+
+.logout-button {
+    width: auto;
+    min-width: 85px;
+    margin: 0;
+    padding: 10px 14px;
+    background: #dc2626;
+    font-size: 14px;
+}
+
+.employee-card {
+    background: white;
+    margin-top: 16px;
+    padding: 20px;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.05);
+}
+
+.employee-card p {
+    color: #64748b;
+    margin: 0 0 6px;
+}
+
+.employee-card h2 {
+    margin: 0 0 8px;
+    color: #172554;
+}
+
+.employee-card span {
+    display: inline-block;
+    background: #dbeafe;
+    color: #1e40af;
+    padding: 5px 10px;
+    border-radius: 20px;
+    font-size: 13px;
+    font-weight: bold;
+}
+
+.dashboard-container section {
+    margin-top: 24px;
+}
+
+.dashboard-container section > h2 {
+    color: #172554;
+    font-size: 19px;
+    margin-bottom: 12px;
+}
+
+.summary-grid,
+.module-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.summary-card {
+    background: white;
+    padding: 17px;
+    border-radius: 10px;
+    border-left: 4px solid #2563eb;
+}
+
+.summary-card p {
+    color: #64748b;
+    font-size: 13px;
+    margin: 0 0 9px;
+}
+
+.summary-card strong {
+    color: #172554;
+    font-size: 25px;
+}
+
+.module-button {
+    background: white;
+    color: #172554;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 20px 12px;
+    margin: 0;
+    min-height: 75px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+.module-button:active {
+    background: #dbeafe;
+}
+
+#dashboardMessage {
+    text-align: center;
+    color: #b91c1c;
+    font-size: 14px;
+    margin: 20px 0;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+@media (max-width: 360px) {
+    .dashboard-container {
+        padding: 10px;
+    }
+
+    .summary-grid,
+    .module-grid {
+        gap: 8px;
+    }
+
+    .summary-card {
+        padding: 12px;
+    }
+
+    .summary-card strong {
+        font-size: 21px;
+    }
+}
+
+
+/* INVENTORY WORKSPACE */
+
+.back-button {
+    width: auto;
+    margin: 0 0 16px;
+    padding: 10px 14px;
+    background: #475569;
+    font-size: 14px;
+}
+
+#inventorySearch {
+    margin: 8px 0 14px;
+}
+
+.inventory-item {
+    background: white;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 15px;
+    margin-bottom: 10px;
+}
+
+.inventory-item h3 {
+    margin: 0 0 6px;
+    color: #172554;
+    font-size: 16px;
+}
+
+.inventory-item p {
+    margin: 5px 0;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.inventory-item strong {
+    color: #1e293b;
+}
+
+.inventory-detail {
+    background: white;
+    border-radius: 12px;
+    padding: 18px;
+    margin-top: 12px;
+}
+
+.inventory-detail h3 {
+    color: #172554;
+}
+
+.inventory-detail p {
+    padding: 8px 0;
+    border-bottom: 1px solid #e2e8f0;
+    margin: 0;
+}
+
+.inventory-detail button {
+    margin-top: 16px;
+}
+
+#inventoryMessage {
+    color: #64748b;
+    font-size: 14px;
+}
+
+
+/* PURCHASE ORDERS WORKSPACE */
+
+#purchaseOrderSearch {
+    width: 100%;
+    padding: 12px;
+    margin: 10px 0;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-size: 16px;
+}
+
+.po-item,
+.po-detail,
+.supplier-item {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 15px;
+    margin-bottom: 12px;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.04);
+}
+
+.po-item h3,
+.po-detail h3,
+.supplier-item h3 {
+    margin-top: 0;
+    color: #172554;
+}
+
+.po-item p,
+.po-detail p,
+.supplier-item p {
+    margin: 7px 0;
+    color: #475569;
+    overflow-wrap: anywhere;
+}
+
+.po-item button,
+.po-detail button,
+.supplier-item button {
+    margin-top: 10px;
+}
+
+.po-status {
+    display: inline-block;
+    margin: 4px 0 8px;
+    padding: 6px 11px;
+    border-radius: 20px;
+    background: #e2e8f0;
+    color: #1e293b;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+.po-line {
+    border-top: 1px solid #e2e8f0;
+    padding: 10px 0;
+}
+
+.po-line:last-child {
+    border-bottom: 1px solid #e2e8f0;
+}
+
+/* INVENTORY ADD / EDIT FORM */
+
+.inventory-form {
+    background: white;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 16px;
+    margin: 16px 0;
+}
+
+.inventory-form h3 {
+    color: #172554;
+    margin-top: 0;
+}
+
+.inventory-form select {
+    width: 100%;
+    padding: 13px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: white;
+    font-size: 16px;
+}
+
+.inventory-form button {
+    margin-top: 14px;
+}
+
+#addInventoryButton {
+    margin: 0 0 14px;
+}

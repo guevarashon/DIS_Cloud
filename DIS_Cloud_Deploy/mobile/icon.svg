@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="100" fill="#172554"/>
+  <rect x="76" y="76" width="360" height="360" rx="65" fill="#2563eb"/>
+  <text x="256" y="245" text-anchor="middle" font-family="Arial" font-size="112" font-weight="bold" fill="white">DIS</text>
+  <text x="256" y="320" text-anchor="middle" font-family="Arial" font-size="42" font-weight="bold" fill="white">CLOUD</text>
+</svg>

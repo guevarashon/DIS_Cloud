@@ -1,0 +1,288 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#172554">
+    <title>DIS Cloud Mobile</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" href="icon-192.png" type="image/png">
+</head>
+<body>
+
+    <!-- LOGIN SCREEN -->
+    <main id="loginScreen" class="login-container">
+        <div class="login-card">
+            <h1>DIS Cloud</h1>
+            <p class="subtitle">Inventory Management System</p>
+
+            <form id="loginForm">
+                <label for="username">Username</label>
+                <input type="text" id="username"
+                       autocomplete="username" required>
+
+                <label for="password">Password</label>
+                <input type="password" id="password"
+                       autocomplete="current-password" required>
+
+                <button type="submit">Sign In</button>
+                <p id="message" role="status"></p>
+            </form>
+        </div>
+    </main>
+
+    <!-- DASHBOARD SCREEN -->
+    <main id="dashboardScreen" class="dashboard-container" hidden>
+
+        <header class="dashboard-header">
+            <div>
+                <h1>DIS Cloud</h1>
+                <p>Inventory Management System</p>
+            </div>
+            <button type="button" id="logoutButton"
+                    class="logout-button">Logout</button>
+        </header>
+
+        <section class="employee-card">
+            <p>Welcome</p>
+            <h2 id="employeeName">Employee</h2>
+            <span id="employeeRole">Role</span>
+        </section>
+
+        <section id="summarySection" hidden>
+            <h2>Dashboard Summary</h2>
+            <div id="summaryGrid" class="summary-grid"></div>
+        </section>
+
+        <section class="modules-section" id="modulesSection">
+            <h2>Modules</h2>
+            <div id="moduleGrid" class="module-grid"></div>
+        </section>
+
+        <!-- INVENTORY WORKSPACE -->
+        <section id="inventoryWorkspace" hidden>
+            <button type="button" id="backToModules"
+                    class="back-button">← Back to Modules</button>
+
+            <h2>Inventory</h2>
+
+            <button type="button" id="addInventoryButton">
+                + Add New Item
+            </button>
+
+            <div id="inventoryForm" class="inventory-form" hidden>
+                <h3 id="inventoryFormTitle">Add New Item</h3>
+
+                <form id="inventoryItemForm">
+                    <label for="itemCode">Part Code</label>
+                    <input id="itemCode" type="text" maxlength="100" required>
+
+                    <label for="itemName">Item Name</label>
+                    <input id="itemName" type="text" maxlength="200" required>
+
+                    <label for="itemCategory">Category</label>
+                    <input id="itemCategory" type="text" maxlength="100">
+
+                    <label for="itemUnit">Unit</label>
+                    <input id="itemUnit" type="text" maxlength="50" required>
+
+                    <label for="itemStock">Opening Stock</label>
+                    <input id="itemStock" type="number" min="0" step="1" value="0" required>
+
+                    <label for="itemReorderLevel">Reorder Level</label>
+                    <input id="itemReorderLevel" type="number" min="0" step="1" value="0" required>
+
+                    <label for="itemMarkupMode">Markup Mode</label>
+                    <select id="itemMarkupMode">
+                        <option value="global">Global Markup</option>
+                        <option value="individual">Individual Markup</option>
+                    </select>
+
+                    <div id="itemMarkupGroup" hidden>
+                        <label for="itemMarkupPercent">Markup Percentage</label>
+                        <input id="itemMarkupPercent" type="number" min="0" step="0.01">
+                    </div>
+
+                    <label for="itemPricingMode">Pricing Mode</label>
+                    <select id="itemPricingMode">
+                        <option value="markup">Based on Markup</option>
+                        <option value="manual">Manual Selling Price</option>
+                    </select>
+
+                    <div id="itemSellingPriceGroup" hidden>
+                        <label for="itemSellingPrice">Selling Price</label>
+                        <input id="itemSellingPrice" type="number" min="0" step="0.01" value="0">
+                    </div>
+
+                    <button type="submit" id="saveInventoryButton">Save Item</button>
+                    <button type="button" id="cancelInventoryButton" class="back-button">
+                        Cancel
+                    </button>
+                </form>
+            </div>
+
+            <input
+                type="search"
+                id="inventorySearch"
+                placeholder="Search part code or name..."
+                autocomplete="off"
+            >
+
+            <p id="inventoryMessage" role="status"></p>
+
+            <div id="inventoryList"></div>
+        </section>
+
+
+<!-- PURCHASE ORDERS WORKSPACE -->
+<section id="purchaseOrdersWorkspace" hidden>
+    <button type="button" id="backToModulesOrders"
+            class="back-button">← Back to Modules</button>
+
+    <h2>Purchase Orders</h2>
+
+    <button type="button" id="createPurchaseOrderButton">
+        + Create New P.O.
+    </button>
+
+    <div id="purchaseOrderForm" hidden>
+        <h3>Create Purchase Order</h3>
+
+        <label for="poNumber">P.O. Number</label>
+        <input type="text" id="poNumber" autocomplete="off">
+
+        <label for="poSupplier">Supplier</label>
+        <select id="poSupplier">
+            <option value="">Loading suppliers...</option>
+        </select>
+
+        <label for="poOrderType">Order Purpose</label>
+        <select id="poOrderType">
+            <option value="Replenishment" selected>Replenishment</option>
+            <option value="Customer Order">Customer Order</option>
+        </select>
+
+        <div id="poCustomerContainer" hidden>
+            <label for="poCustomer">Customer</label>
+            <select id="poCustomer">
+                <option value="">Select Customer</option>
+            </select>
+        </div>
+
+        <label for="poOrderDate">Order Date</label>
+        <input type="date" id="poOrderDate">
+
+        <label for="poExpectedDate">Expected Date</label>
+        <input type="date" id="poExpectedDate">
+
+        <hr>
+
+        <h3>Order Items</h3>
+
+        <label for="poPartSearch">Search Inventory Item</label>
+        <input
+            type="search"
+            id="poPartSearch"
+            placeholder="Search part code or name..."
+            autocomplete="off"
+        >
+
+        <label for="poPart">Select Item</label>
+        <select id="poPart">
+            <option value="">Search and select an item</option>
+        </select>
+
+        <label for="poQuantity">Quantity Ordered</label>
+        <input type="number" id="poQuantity" min="1" step="1">
+
+        <label for="poUnitCost">Unit Cost (PHP, VAT Inclusive)</label>
+        <input type="number" id="poUnitCost" min="0" step="0.01">
+
+        <button type="button" id="addPoItemButton">
+            Add Item
+        </button>
+
+        <div id="poItemList"></div>
+
+        <p id="poFormMessage" role="status"></p>
+
+        <button type="button" id="savePurchaseOrderButton">
+            Save Draft
+        </button>
+
+        <button type="button" id="cancelPurchaseOrderButton">
+            Cancel
+        </button>
+    </div>
+
+    <input
+        type="search"
+        id="purchaseOrderSearch"
+        placeholder="Search P.O. number, supplier, or status..."
+        autocomplete="off"
+    >
+
+    <p id="purchaseOrderMessage" role="status"></p>
+
+    <div id="purchaseOrderList"></div>
+</section>
+
+<!-- SUPPLIERS WORKSPACE -->
+<section id="suppliersWorkspace" hidden>
+    <button type="button" id="backToModulesSuppliers"
+            class="back-button">← Back to Modules</button>
+
+    <h2>Suppliers</h2>
+
+    <button type="button" id="addSupplierButton">
+        + Add New Supplier
+    </button>
+
+    <div id="supplierForm" hidden>
+        <h3 id="supplierFormTitle">Add Supplier</h3>
+
+        <label for="supplierCode">Supplier Code</label>
+        <input type="text" id="supplierCode" maxlength="100" required>
+
+        <label for="supplierName">Supplier Name</label>
+        <input type="text" id="supplierName" maxlength="200" required>
+
+        <label for="supplierAddress">Address</label>
+        <input type="text" id="supplierAddress" maxlength="500">
+
+        <label for="supplierPhone">Phone Number</label>
+        <input type="text" id="supplierPhone" maxlength="50">
+
+        <p id="supplierFormMessage" role="status"></p>
+
+        <button type="button" id="saveSupplierButton">
+            Save Supplier
+        </button>
+
+        <button type="button" id="cancelSupplierButton" class="back-button">
+            Cancel
+        </button>
+    </div>
+
+    <input
+        type="search"
+        id="supplierSearch"
+        placeholder="Search supplier code or name..."
+        autocomplete="off"
+    >
+
+    <p id="supplierMessage" role="status"></p>
+
+    <div id="supplierList"></div>
+</section>
+
+
+        <p id="dashboardMessage" role="status"></p>
+
+    </main>
+
+    <script src="app.js"></script>
+</body>
+</html>
