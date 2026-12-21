@@ -4,6 +4,8 @@ import math
 import secrets
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from auth import authenticate_user, get_current_user
@@ -14,6 +16,14 @@ from authorization import require_permission, require_administrator
 app = FastAPI(
     title="DIS Backend API",
     version="1.0.0"
+)
+
+MOBILE_DIR = Path(__file__).resolve().parent / "mobile"
+
+app.mount(
+    "/mobile",
+    StaticFiles(directory=str(MOBILE_DIR), html=True),
+    name="mobile",
 )
 app.add_middleware(
     CORSMiddleware,
